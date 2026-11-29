@@ -538,7 +538,7 @@ pub fn uncompress(input: &[u8]) -> Result<Vec<u8>, RansError> {
     let mask = TOTAL_FREQ as u64 - 1;
     // The reference's round: four lookups, four advances, four refills. A round with room for
     // four two-byte refills refills without a branch ([`refill`]), which is where the time goes.
-    for chunk in out[..end].chunks_exact_mut(4) {
+    for chunk in out[..end].as_chunks_mut::<4>().0 {
         for lane in 0..4 {
             chunk[lane] = stats.reverse_lookup[(rans[lane] & mask) as usize];
         }
