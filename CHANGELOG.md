@@ -84,6 +84,10 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
 
 ### Fixed
 
+- **`##ALT`, `##META`, `##SAMPLE` and (from VCFv4.3) `##PEDIGREE` lines are structured**, keyed by
+  their ID as `AbstractVCFCodec` builds them, where they were kept verbatim under their key alone:
+  two `##ALT` lines no longer collapse into one when headers are merged, and each renders `ID`
+  first.
 - **Two VCF fixes from htsjdk 6.0.0 that turn a 5.0.0 refusal into a read** (`docs/htsjdk-upstream.md`):
   a space in INFO is read (#1825, issue #1667), and `as_int`, `as_double`, `as_int_list` and
   `as_double_list` give the default for every spelling of missing (#1849, #1899), where 5.0.0
