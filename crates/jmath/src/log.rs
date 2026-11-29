@@ -142,6 +142,8 @@ fn table() -> &'static [(f64, DoubleDouble); 1 << TABLE_BITS] {
 /// `z.hi` for `z` in the tail moves it by `2^-53` relative; the double-double sums and constants
 /// contribute about 2^-100 of the larger magnitudes. The bound claims 2^-60 |z| and 2^-90 of the
 /// rest.
+// Inlined so the FMA copy of the fast phase compiles this body with FMA too; behind a call it
+// would stay the portable code.
 #[inline(always)]
 fn ln_fast(x: f64) -> (DoubleDouble, f64) {
     let bits = x.to_bits();
@@ -214,12 +216,15 @@ fn ln_rounded(x: f64) -> f64 {
 /// Which answer the fast phase is asked for.
 #[derive(Clone, Copy)]
 enum Phase {
+    /// `Math.log`: the natural logarithm as it is.
     Ln,
+    /// `Math.log10`: the natural logarithm scaled by `log10(e)`.
     Log10,
 }
 
 /// The fast phase's answer, if certain: [`ln_fast`], scaled for `log10`, then
 /// [`round_if_certain`].
+// Inlined for the same reason as `ln_fast`: the FMA copy must hold the whole body.
 #[inline(always)]
 fn fast_phase(x: f64, phase: Phase) -> Option<f64> {
     let (value, bound) = ln_fast(x);
@@ -231,6 +236,7 @@ fn fast_phase(x: f64, phase: Phase) -> Option<f64> {
             let scaled = dd::mul(value, LOG10_E);
             round_if_certain(
                 scaled,
+                // 2^-90 of the scaled value, for the rounding of the product.
                 bound + scaled.hi.abs() * f64::from_bits(0x3a50_0000_0000_0000),
             )
         }
@@ -241,6 +247,8 @@ fn fast_phase(x: f64, phase: Phase) -> Option<f64> {
 /// double-double products is a call into the C library's `fma`; with it, one instruction. A
 /// `mul_add` is one rounding of the exact `a * b + c` either way, so the bits are the same.
 fn fast(x: f64, phase: Phase) -> Option<f64> {
+    // std caches the detection after the first call, so each logarithm pays one load. Elsewhere,
+    // aarch64 included, `mul_add` is already one instruction.
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("fma") {
         // SAFETY: the host was just found to have FMA.
@@ -249,6 +257,9 @@ fn fast(x: f64, phase: Phase) -> Option<f64> {
     fast_phase(x, phase)
 }
 
+/// [`fast_phase`] compiled with FMA enabled: it and [`ln_fast`] are inlined here, so their
+/// `mul_add`s become `vfmadd` instructions. Unsafe because running it on a host without FMA is
+/// undefined behaviour; [`fast`] checks first.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "fma")]
 unsafe fn fast_phase_fma(x: f64, phase: Phase) -> Option<f64> {
@@ -383,6 +394,7 @@ mod tests {
                     // SAFETY: the host was just found to have FMA.
                     let fused = unsafe { fast_phase_fma(x, phase) };
                     let portable = fast_phase(x, phase);
+                    // Compared as bits, so even a differing sign of zero would show.
                     assert_eq!(fused.map(f64::to_bits), portable.map(f64::to_bits), "{x:e}");
                 }
             }
