@@ -104,6 +104,7 @@ pub fn binomial_coefficient(n: i64, k: i64) -> Result<i64, CombinatoricsError> {
     // about 6.98e18 (enumerated over every `n` and `k`), under a `long`'s 9.22e18.
     let mut result: i64 = 1;
     if n <= 61 {
+        // The bound above holds every partial product, so the plain product needs no check.
         for j in 1..=k {
             result = result * (n - k + j) / j;
         }
@@ -113,7 +114,11 @@ pub fn binomial_coefficient(n: i64, k: i64) -> Result<i64, CombinatoricsError> {
     // is divisible by `j / d`. Up to 66 the answer fits; past it `mulAndCheck` throws on overflow.
     for j in 1..=k {
         let i = n - k + j;
+        // `result` is `(i - 1) choose (j - 1)` and `(i choose j) == result * i / j`. With `d`
+        // divided out, `i / d` and `j / d` share no factor, so `j / d` divides `result` itself
+        // and dividing first loses nothing.
         let d = gcd(i, j);
+        // `mulAndCheck`: the product is checked, the division before it cannot overflow.
         result = (result / (j / d))
             .checked_mul(i / d)
             .ok_or(CombinatoricsError::Overflow { n })?;
@@ -122,6 +127,9 @@ pub fn binomial_coefficient(n: i64, k: i64) -> Result<i64, CombinatoricsError> {
 }
 
 /// `ArithmeticUtils.gcd` of two positive values.
+///
+/// Commons Math uses the binary gcd; Euclid's remainders give the same value for positives, and
+/// the arm above only ever asks for positives.
 fn gcd(mut a: i64, mut b: i64) -> i64 {
     while b != 0 {
         (a, b) = (b, a % b);
@@ -250,6 +258,7 @@ mod tests {
         // Past 61 the gcd arm answers exactly, up to the largest coefficient a `long` holds.
         assert_eq!(binomial_coefficient(62, 31), Ok(465_428_353_255_261_088));
         assert_eq!(binomial_coefficient(66, 33), Ok(7_219_428_434_016_265_740));
+        // Past 66 only a coefficient that does not fit is refused: a small `k` is still answered.
         assert_eq!(binomial_coefficient(67, 2), Ok(2_211));
         assert_eq!(
             binomial_coefficient(68, 34),
