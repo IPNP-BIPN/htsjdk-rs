@@ -209,7 +209,9 @@ fn every_merge_renders_as_the_reference_does() {
                 .expect("merges")
                 .iter()
                 .filter_map(|line| match line {
-                    HeaderLine::Contig { index, fields } => Some(format!("{}@{index}", fields[0].1)),
+                    HeaderLine::Contig { index, fields } => {
+                        Some(format!("{}@{index}", fields[0].1))
+                    }
                     _ => None,
                 })
                 .collect();
@@ -234,7 +236,10 @@ fn every_merge_renders_as_the_reference_does() {
     }
 
     assert_eq!(compared, 18, "the golden changed size");
-    assert_eq!(contig_rows, 6, "index and sorted rows of the three contig merges");
+    assert_eq!(
+        contig_rows, 6,
+        "index and sorted rows of the three contig merges"
+    );
     assert!(refused > 0, "the golden lost the collision that throws");
     println!("smartMergeHeaders: {compared} merges, {refused} refused");
 }

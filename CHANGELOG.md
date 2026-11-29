@@ -78,6 +78,11 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
 - **Reading past the end of an external block is `IllegalStateException`** naming the bytes
   asked for and left, and a stop codec whose block ends before its stop byte is a `CRAMException`
   naming it, where 4.2.0 returned what it had.
+- **CRAM loses what htsjdk 5.0.0 loses again**: a mapped SEQ `*` read reads back `0M` without NM
+  and MD, unsigned `B` arrays are written signed, a `Z` tag char past 0x7F is written `?`, an
+  unpaired read's 0x2, 0x8, 0x20 and 0x40 flags, RNEXT and PNEXT and an `RG` naming no `@RG` line
+  are dropped, and a CRAM ends at its first EOF container. #298 had taken six 6.0.0 fixes (#1837,
+  #1843, #1840, #1887, #1891, #1876). Oracle-backed by the new `cram-data-loss` suite.
 - **CRAM refuses what htsjdk 5.0.0 refuses again**: a slice whose QS series is HUFFMAN is refused
   (`Encoding not found: value type=BYTE_ARRAY, encoding id=HUFFMAN`), and a slice of placed reads
   that are all unmapped and start past 1 is refused with 5.0.0's `IllegalArgumentException`

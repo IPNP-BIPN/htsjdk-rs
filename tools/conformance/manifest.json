@@ -1485,6 +1485,27 @@
       ]
     },
     {
+      "id": "cram-data-loss",
+      "status": "oracle-backed",
+      "title": "The CRAM inputs htsjdk 5.0.0 loses data on",
+      "harness": "tools/cram-conformance",
+      "why": "htsjdk 6.0.0 fixed six CRAM losses (#1837, #1843, #1840, #1887, #1891, #1876); htsjdk-rs matches 5.0.0, which GATK 4.7.0.0 and Picard 3.5.0 ship, so it must lose them too. Each one-record input is written by 5.0.0's makeCRAMWriter and read back by 5.0.0 at SILENT: a mapped SEQ * read comes back 0M without NM and MD, unsigned B arrays come back signed, a Z tag char past 0x7F comes back ?, an unpaired read loses 0x2, 0x8, 0x20, 0x40 and its RNEXT and PNEXT, an RG naming no @RG line is dropped, and two CRAMs joined with the first's EOF container between them read as the first alone. The port reads 5.0.0's bytes to the same records and writes the same inputs to CRAMs that read back the same.",
+      "compare": {
+        "mode": "keyed",
+        "skip_kinds": [
+          "cram"
+        ],
+        "$why": "The cram rows are the bytes 5.0.0 wrote, and their GZIP blocks are the JVM's zlib: a macOS run and the x86-64 container deflate the same blocks to different bytes. CI compares the rest (the reference, the inputs, and every read-back, which do not depend on the deflater). The committed cram rows are from the local run and are what the port's reader is tested on: 5.0.0's own output, through another zlib."
+      },
+      "cases": [
+        {
+          "dump": "CramDataLossDump",
+          "golden": "crates/htsjdk-cram/tests/data/cram_data_loss.txt.gz",
+          "why": "19 rows: the reference, five inputs, six CRAMs as 5.0.0 wrote them and six read-backs. From a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64, -Dsamjdk.use_libdeflate=false), not yet from the pinned container; CI re-derives every row but the cram ones there (see compare)."
+        }
+      ]
+    },
+    {
       "id": "cram-container",
       "status": "oracle-backed",
       "title": "The CRAM file definition and container header",
