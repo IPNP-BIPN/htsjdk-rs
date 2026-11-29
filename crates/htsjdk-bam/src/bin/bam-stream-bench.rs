@@ -2,7 +2,7 @@
 //! (`BamStreamReader` over `BgzfReader`), one fresh process per measurement so the high-water
 //! mark is the read's alone. `tools/benchmark/BamStreamBench.java` is htsjdk's side.
 //!
-//! Usage: bam-stream-bench whole|stream path
+//! Usage: bam-stream-bench whole|stream|ahead path
 
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
@@ -42,7 +42,15 @@ fn main() {
                 .unwrap()
                 .fold((0, 0), |t, r| tally(t, &r.unwrap()))
         }
-        _ => panic!("mode is whole or stream"),
+        // `stream` with blocks inflated ahead on `BGZF_THREADS` threads (default 2).
+        "ahead" => {
+            let threads = std::env::var("BGZF_THREADS").map_or(2, |t| t.parse().unwrap());
+            let file = BufReader::new(std::fs::File::open(&path).unwrap());
+            BamStreamReader::new(BgzfReader::with_threads(file, threads))
+                .unwrap()
+                .fold((0, 0), |t, r| tally(t, &r.unwrap()))
+        }
+        _ => panic!("mode is whole, stream or ahead"),
     };
     let seconds = start.elapsed().as_secs_f64();
     let mut usage = bench_usage::Usage::default();

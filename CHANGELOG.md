@@ -11,8 +11,26 @@ follow semantic versioning, because 0.x is what an unreleased port is.
 The reference is htsjdk 5.0.0 (decision 0047). The oracle moved first and 18 of 87 suites moved
 with it; each difference is ported and its golden re-frozen from the x86-64 runner.
 
+### Added
+
+- **`BgzfReader::seek_virtual`, htsjdk 5.0.0's `BlockCompressedInputStream.seek`**, for any
+  `Read + Seek`: a pointer into the held block moves within it, any other reads its block, and an
+  offset at a block's end is accepted only before the end of the file or the terminator. Suite
+  `bgzf-seek` holds it to 5.0.0 on whole, unterminated, concatenated, cut and empty files. At the
+  end of the stream the pointer is now the end's, as `processNextBlock`'s empty block puts it, and
+  after a refused block it is that block's, as `readBlock` holds it.
+- **`BgzfReader::with_threads`: blocks inflated ahead on threads of its own**, eight a wake-up,
+  at most 16 per thread ahead (2 MiB a thread); every answer, refusal and pointer is the serial
+  reader's, at its place. `BgzfReader` is also a `BufRead` over its block, so a `BufReader` in
+  front of it is one copy too many.
+
 ### Changed
 
+- **A streamed BAM no longer zeroes 64 KiB per record**: `BamStreamReader` read each record
+  through `take(n).read_to_end`, which on a reader without `read_buf` initialises all of the
+  buffer's spare capacity on every call. Streaming NA12878 chr20 (17.7 M records) takes 7.4 s of
+  CPU rather than 10.3 s. A block's buffer is inflated into again rather than allocated, and a
+  block's gzip magic is checked once the block is read, where `unzipBlock` checks it.
 - **`jmath::math::log` and `log10` run their fast phase with FMA on x86-64 hosts that have it**, detected at run time. Without it, every `mul_add` of the double-double products was a call into the C library's `fma`, four or five per logarithm. Same bits, since a `mul_add` is one rounding of the exact `a * b + c` either way; a test holds the two copies together on two million inputs.
 - **VCF alleles of up to 15 bases held inline, same records.** An allele's bases no longer take a
   heap buffer of their own unless they are longer than 15, and a record's allele list is sized

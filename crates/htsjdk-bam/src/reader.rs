@@ -217,8 +217,24 @@ fn read_up_to(
     buf: &mut Vec<u8>,
     n: usize,
 ) -> std::io::Result<usize> {
-    use std::io::Read;
-    input.take(n as u64).read_to_end(buf)
+    // Not `take(n).read_to_end`: on a reader without `read_buf` that zeroes all of `buf`'s spare
+    // capacity, 64 KiB after the header, on every call -- a third of a streamed read's cycles.
+    let start = buf.len();
+    buf.resize(start + n, 0);
+    let mut got = 0;
+    let answer = loop {
+        if got == n {
+            break Ok(got);
+        }
+        match input.read(&mut buf[start + got..]) {
+            Ok(0) => break Ok(got),
+            Ok(k) => got += k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => break Err(e),
+        }
+    };
+    buf.truncate(start + got);
+    answer
 }
 
 impl<R: std::io::Read> Iterator for BamStreamReader<R> {

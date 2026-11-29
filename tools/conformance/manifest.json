@@ -137,6 +137,22 @@
       ]
     },
     {
+      "id": "bgzf-seek",
+      "title": "BGZF seek by virtual file pointer",
+      "status": "oracle-backed",
+      "harness": "tools/bgzf-conformance",
+      "why": "BlockCompressedInputStream.seek is what every indexed query stands on, and it is stricter and odder than a seek: an offset may equal its block's length only where the rest of the file is nothing or the terminator, a seek to an empty block lands in the block after it, a seek into the block already held uses that block's whole length whatever has been read of it, and a block whose framing is refused is passed over for the next one rather than thrown. The dump carries its files, so the port reads the same bytes whatever its own deflater writes.",
+      "compare": {
+        "mode": "keyed"
+      },
+      "cases": [
+        {
+          "dump": "SeekDump",
+          "golden": "crates/htsjdk-bgzf/tests/data/seek.txt.gz"
+        }
+      ]
+    },
+    {
       "id": "bam-codec",
       "title": "BAM record codec",
       "status": "oracle-backed",

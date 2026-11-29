@@ -57,8 +57,10 @@ fn main() {
         }
         ("stream", false, gz) => {
             let file = std::fs::File::open(&path).unwrap();
+            // `BGZF_THREADS` inflates ahead on that many threads; `BgzfReader` is its own buffer.
+            let threads = std::env::var("BGZF_THREADS").map_or(0, |t| t.parse().unwrap());
             let input: Box<dyn std::io::BufRead> = if gz {
-                Box::new(BufReader::new(BgzfReader::new(file)))
+                Box::new(BgzfReader::with_threads(BufReader::new(file), threads))
             } else {
                 Box::new(BufReader::new(file))
             };
