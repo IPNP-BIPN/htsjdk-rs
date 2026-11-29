@@ -241,6 +241,36 @@ impl VariantContext {
             .find(|g| g.sample_name == sample)
     }
 
+    /// [`Self::genotype`] of `samples[index]`, for a loop over a header's samples in order.
+    ///
+    /// `genotype` scans, so a writer asking it for every sample was quadratic in the sample count.
+    /// When the record's genotypes are exactly `samples` in order and `samples` names nobody twice
+    /// (`unique`, computed once per header), the answer is the `index`-th genotype. `aligned`
+    /// caches that check for the record; pass the same `None`-initialised cell for every sample.
+    pub fn genotype_in<'a>(
+        &'a self,
+        samples: &[String],
+        index: usize,
+        unique: bool,
+        aligned: &mut Option<bool>,
+    ) -> Option<&'a Genotype> {
+        // Through `Deref`, as `genotype` reads them: reaching a genotype is `decode()`.
+        let genotypes: &'a [Genotype] = &self.genotypes;
+        let aligned = *aligned.get_or_insert_with(|| {
+            unique
+                && genotypes.len() == samples.len()
+                && genotypes
+                    .iter()
+                    .zip(samples)
+                    .all(|(g, s)| g.sample_name == *s)
+        });
+        if aligned {
+            Some(&genotypes[index])
+        } else {
+            self.genotype(&samples[index])
+        }
+    }
+
     /// `getMaxPloidy(defaultPloidy)`.
     pub fn max_ploidy(&self, default_ploidy: usize) -> usize {
         self.genotypes
@@ -262,36 +292,39 @@ impl VariantContext {
     /// a no-call with no attributes still gets a `GT` column, because otherwise the sample
     /// columns would have no field at all.
     pub fn calc_vcf_genotype_keys(&self, header_has_genotyping_data: bool) -> Vec<String> {
-        let mut keys: BTreeSet<String> = BTreeSet::new();
+        // Borrowed keys, so a key every sample carries costs a comparison rather than a String
+        // each; `&str` orders as `String` does, so the order is unchanged.
+        let mut keys: BTreeSet<&str> = BTreeSet::new();
         let mut saw_good_gt = false;
         for g in self.genotypes.peek() {
             for (k, _) in &g.extended {
-                keys.insert(k.clone());
+                keys.insert(k);
             }
             if g.is_available() {
                 saw_good_gt = true;
             }
             if g.gq.is_some() {
-                keys.insert("GQ".to_string());
+                keys.insert("GQ");
             }
             if g.dp.is_some() {
-                keys.insert("DP".to_string());
+                keys.insert("DP");
             }
             if g.ad.is_some() {
-                keys.insert("AD".to_string());
+                keys.insert("AD");
             }
             if g.pl.is_some() {
-                keys.insert("PL".to_string());
+                keys.insert("PL");
             }
             if g.is_filtered() {
-                keys.insert("FT".to_string());
+                keys.insert("FT");
             }
         }
 
-        let mut sorted: Vec<String> = keys.into_iter().collect();
+        let mut sorted: Vec<String> = Vec::with_capacity(keys.len() + 1);
         if saw_good_gt {
-            sorted.insert(0, "GT".to_string());
+            sorted.push("GT".to_string());
         }
+        sorted.extend(keys.into_iter().map(str::to_string));
         if sorted.is_empty() && header_has_genotyping_data {
             return vec!["GT".to_string()];
         }
@@ -365,6 +398,38 @@ mod tests {
         v.genotypes.push(second);
         assert_eq!(v.genotype("S1").and_then(|g| g.gq), Some(25));
         assert!(v.genotype("S2").is_none());
+    }
+
+    /// The positional lookup answers what the scan answers, in order, out of order and with a
+    /// name held twice.
+    #[test]
+    fn genotype_in_answers_what_genotype_answers() {
+        let with = |names: &[&str]| {
+            let mut v = vc();
+            for (i, n) in names.iter().enumerate() {
+                let mut g = Genotype::new(n, vec![allele("A", true), allele("A", true)]);
+                g.gq = Some(i as i32);
+                v.genotypes.push(g);
+            }
+            v
+        };
+        let samples: Vec<String> = ["S1", "S2"].map(String::from).to_vec();
+        for names in [&["S1", "S2"][..], &["S2", "S1"], &["S1", "S1"], &["S1"]] {
+            let v = with(names);
+            let mut aligned = None;
+            for (i, s) in samples.iter().enumerate() {
+                let fast = v.genotype_in(&samples, i, true, &mut aligned);
+                assert_eq!(fast.and_then(|g| g.gq), v.genotype(s).and_then(|g| g.gq));
+            }
+        }
+        // A header naming a sample twice never takes the positional answer.
+        let twice: Vec<String> = ["S1", "S1"].map(String::from).to_vec();
+        let v = with(&["S1", "S1"]);
+        assert_eq!(
+            v.genotype_in(&twice, 0, false, &mut None)
+                .and_then(|g| g.gq),
+            Some(1)
+        );
     }
 
     #[test]

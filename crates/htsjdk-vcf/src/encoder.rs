@@ -63,6 +63,8 @@ pub struct VcfEncoder<'a> {
     /// `outputTrailingFormatFields`. htsjdk defaults it to false, i.e. trailing missing fields
     /// *are* trimmed.
     output_trailing_format_fields: bool,
+    /// Whether no sample is named twice, for [`VariantContext::genotype_in`].
+    samples_unique: bool,
 }
 
 impl<'a> VcfEncoder<'a> {
@@ -99,6 +101,7 @@ impl<'a> VcfEncoder<'a> {
             filter_ids,
             missing_fields: MissingFields::default(),
             output_trailing_format_fields: false,
+            samples_unique: names_are_unique(&header.samples),
         }
     }
 
@@ -312,10 +315,16 @@ impl<'a> VcfEncoder<'a> {
         let allele_index = build_allele_indices(vc);
         let has_gt = keys.iter().any(|k| k == "GT");
 
-        for sample in &self.header.samples {
+        let mut aligned = None;
+        for (index, sample) in self.header.samples.iter().enumerate() {
             out.push('\t');
             let owned;
-            let g = match vc.genotype(sample) {
+            let g = match vc.genotype_in(
+                &self.header.samples,
+                index,
+                self.samples_unique,
+                &mut aligned,
+            ) {
                 Some(g) => g,
                 None => {
                     owned = Genotype::missing(sample, ploidy);
@@ -493,6 +502,12 @@ impl VcfHeader {
             _ => false,
         })
     }
+}
+
+/// Whether `names` has no name twice.
+pub(crate) fn names_are_unique(names: &[String]) -> bool {
+    let mut seen = HashSet::with_capacity(names.len());
+    names.iter().all(|n| seen.insert(n.as_str()))
 }
 
 #[cfg(test)]
