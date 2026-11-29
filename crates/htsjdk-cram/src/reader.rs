@@ -49,6 +49,13 @@ pub trait ReferenceSource {
     fn refusal(&self, _name: &str) -> Option<String> {
         None
     }
+
+    /// `getReferenceBasesByRegion`'s fetch, which a reader makes for each slice: `index` is the
+    /// contig's index in that reader's dictionary. By name unless the source says otherwise;
+    /// [`FastaReference`] keeps 5.0.0's one-contig cache, keyed on the index alone.
+    fn sequence_bases_by_index(&mut self, _index: i32, name: &str) -> Option<Arc<Vec<u8>>> {
+        self.sequence_bases(name)
+    }
 }
 
 /// `CRAMLazyReferenceSource`, which `ReferenceSource.getDefaultCRAMReferenceSource` gives a
@@ -80,9 +87,15 @@ impl ReferenceSource for NoReference {
 ///
 /// `ReferenceSequenceFileFactory` hands back an unindexed file when there is no `.fai`, and
 /// `findBasesByName` answers nothing for one, so a FASTA without its index finds no sequence.
+///
+/// One source handed to several readers is what one `SamReaderFactory.referenceSequence(fa)`
+/// is in 5.0.0: its last contig is cached by index, so readers whose `@SQ` orders differ are
+/// handed each other's contig, and the slice's MD5 check refuses it.
 pub struct FastaReference {
     fasta: Option<htsjdk_bam::fasta_index::IndexedFasta<htsjdk_bam::fasta_index::PositionalFile>>,
     cache: HashMap<String, Arc<Vec<u8>>>,
+    /// `backingContigIndex` and `backingReferenceBases`.
+    backing: Option<(i32, Arc<Vec<u8>>)>,
 }
 
 impl FastaReference {
@@ -90,6 +103,7 @@ impl FastaReference {
         Self {
             fasta: htsjdk_bam::fasta_index::IndexedFasta::open(path).ok(),
             cache: HashMap::new(),
+            backing: None,
         }
     }
 }
@@ -107,6 +121,18 @@ impl ReferenceSource for FastaReference {
         bases.make_ascii_uppercase();
         let bases = Arc::new(bases);
         self.cache.insert(name.to_string(), Arc::clone(&bases));
+        Some(bases)
+    }
+
+    /// `ReferenceSource.getBackingBases`: the last contig fetched, if its index matches.
+    fn sequence_bases_by_index(&mut self, index: i32, name: &str) -> Option<Arc<Vec<u8>>> {
+        if let Some((at, bases)) = &self.backing {
+            if *at == index {
+                return Some(Arc::clone(bases));
+            }
+        }
+        let bases = self.sequence_bases(name)?;
+        self.backing = Some((index, Arc::clone(&bases)));
         Some(bases)
     }
 }
@@ -215,7 +241,7 @@ impl ReferenceRegion {
         if let Some(message) = source.refusal(&sequence.name) {
             return Err(CramError::IllegalArgument(message));
         }
-        let Some(all) = source.sequence_bases(&sequence.name) else {
+        let Some(all) = source.sequence_bases_by_index(reference_index, &sequence.name) else {
             self.valid = false;
             return Err(CramError::IllegalArgument(format!(
                 "Failure getting reference bases for sequence {}",

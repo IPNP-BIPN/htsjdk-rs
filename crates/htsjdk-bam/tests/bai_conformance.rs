@@ -94,6 +94,7 @@ fn read(name: &str, reference: i32, start: i32, cigar_text: &str) -> BamRecord {
         read_bases: vec![b'A'; len],
         base_qualities: vec![30; len],
         tags: Default::default(),
+        sam_text: None,
     }
 }
 

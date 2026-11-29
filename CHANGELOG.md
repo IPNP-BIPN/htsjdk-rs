@@ -13,10 +13,21 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
 
 ### Changed
 
-- **An empty interior SAM field is 5.0.0's again**: reported through the stringency, so only
-  `STRICT` refuses the line on that alone. At `LENIENT` and `SILENT` an empty FLAG, POS, MAPQ, PNEXT
-  or TLEN is still fatal, an empty QNAME, CIGAR, SEQ or QUAL is kept and an empty tag is dropped.
-  Oracle-backed by `sam-empty-field` (16 lines at three stringencies).
+- **SAM line errors are 5.0.0's**: an empty field, a reference name the dictionary lacks, an
+  invalid read base and a tag `TextTagCodec` cannot decode are reported through the stringency, so
+  only `STRICT` refuses the line on that alone. At `LENIENT` and `SILENT` an empty FLAG, POS, MAPQ,
+  PNEXT or TLEN is still fatal, an undecodable tag is dropped, and a tag name that is not two
+  characters is fatal at every stringency. `B` array elements are range checked against their type
+  and a trailing comma is dropped, as in 5.0.0. Oracle-backed by `sam-stringency` (52 lines at three
+  stringencies).
+- **`BamRecord::sam_text`** (new field, `Option<Box<SamText>>`): the RNAME, RNEXT and CIGAR text a
+  SAM line had where the record holds an index or an empty CIGAR, which `write_alignment` writes
+  back as 5.0.0 does (`chrX` not in the dictionary, or an empty field, comes back as read rather
+  than `*`). `None` for anything a BAM or CRAM holds. A struct literal without `..` needs it added.
+- **`ReferenceSource::sequence_bases_by_index`** (defaulted): the slice fetch a CRAM reader makes,
+  given the contig's index. `FastaReference` caches the last contig by index as 5.0.0's
+  `ReferenceSource` does, so one source passed to two readers whose `@SQ` orders differ fails the
+  second with 5.0.0's `CRAMException` (reference MD5). Oracle-backed by `cram-shared-reference`.
 - **CRAM 3.1 read names past 0x7F are 5.0.0's**: the name tokeniser splits on UTF-16 chars, writes
   a one-char fragment as its low byte and a longer one as US-ASCII, and decodes a char byte
   sign-extended into a buffer of the declared length, so `hé` fails with 5.0.0's

@@ -141,6 +141,7 @@ fn corpus(count: usize, reference: &[u8]) -> Vec<BamRecord> {
                 read_bases: bases,
                 base_qualities: quals,
                 tags,
+                sam_text: None,
             }
         })
         .collect()

@@ -226,8 +226,8 @@ jobs:
             suites: "quality-util query duplicate-scoring downsampling filter"
           - group: oracle-backed
             index: "5/19"
-            slug: "histogram-sam-text-sam-file-sam-empty-field-validator"
-            suites: "histogram sam-text sam-file sam-empty-field validator"
+            slug: "histogram-sam-text-sam-file-sam-stringency-validator"
+            suites: "histogram sam-text sam-file sam-stringency validator"
           - group: oracle-backed
             index: "6/19"
             slug: "bai-sbi-build-index-samfiles-tabix-index"
@@ -274,16 +274,16 @@ jobs:
             suites: "cram-crai cram-negotiation cram-file-read cram-data-loss cram-name-tokeniser"
           - group: oracle-backed
             index: "17/19"
-            slug: "cram-container-cram-block-cram-rans-cram-rans-order1-cram-preservation-map"
-            suites: "cram-container cram-block cram-rans cram-rans-order1 cram-preservation-map"
+            slug: "cram-shared-reference-cram-container-cram-block-cram-rans-cram-rans-order1"
+            suites: "cram-shared-reference cram-container cram-block cram-rans cram-rans-order1"
           - group: oracle-backed
             index: "18/19"
-            slug: "cram-substitution-matrix-cram-encoding-map-cram-tag-encoding-map-cram-slice-header-cram-read-features"
-            suites: "cram-substitution-matrix cram-encoding-map cram-tag-encoding-map cram-slice-header cram-read-features"
+            slug: "cram-preservation-map-cram-substitution-matrix-cram-encoding-map-cram-tag-encoding-map-cram-slice-header"
+            suites: "cram-preservation-map cram-substitution-matrix cram-encoding-map cram-tag-encoding-map cram-slice-header"
           - group: oracle-backed
             index: "19/19"
-            slug: "cram-record-cigar-cram-restore-bases-mersenne-twister"
-            suites: "cram-record-cigar cram-restore-bases mersenne-twister"
+            slug: "cram-read-features-cram-record-cigar-cram-restore-bases-mersenne-twister"
+            suites: "cram-read-features cram-record-cigar cram-restore-bases mersenne-twister"
     steps:
       - uses: actions/checkout@v7
 

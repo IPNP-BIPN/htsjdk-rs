@@ -200,6 +200,7 @@ fn record(name: &str, start: i32, cigar_len: u32, bases: Vec<u8>, quals: Vec<u8>
         read_bases: bases,
         base_qualities: quals,
         tags: Default::default(),
+        sam_text: None,
     }
 }
 

@@ -176,6 +176,20 @@ pub fn write_alignment(
     reference_name: &str,
     mate_reference_name: &str,
 ) -> Option<String> {
+    // The text a SAM line had where the record holds none: 5.0.0 writes it back as read.
+    let text = rec.sam_text.as_deref();
+    let reference_name = match text.and_then(|t| t.reference_name.as_deref()) {
+        Some(name) if rec.reference_index < 0 => name,
+        _ => reference_name,
+    };
+    let mate_reference_name = match text.and_then(|t| t.mate_reference_name.as_deref()) {
+        Some(name) if rec.mate_reference_index < 0 => name,
+        _ => mate_reference_name,
+    };
+    let cigar = match text.and_then(|t| t.cigar.as_deref()) {
+        Some(cigar) if rec.cigar.elements.is_empty() => cigar.to_string(),
+        _ => rec.cigar.to_text(),
+    };
     let mut out = String::new();
     out.push_str(&rec.read_name);
     out.push(FIELD_SEPARATOR);
@@ -187,7 +201,7 @@ pub fn write_alignment(
     out.push(FIELD_SEPARATOR);
     out.push_str(&rec.mapping_quality.to_string());
     out.push(FIELD_SEPARATOR);
-    out.push_str(&rec.cigar.to_text());
+    out.push_str(&cigar);
     out.push(FIELD_SEPARATOR);
     // htsjdk compares the two names by *reference identity*, with a comment noting the strings
     // are interned. Comparing by value gives the same answer for any record whose names came
@@ -251,6 +265,7 @@ mod tests {
             read_bases: b"ACGT".to_vec(),
             base_qualities: vec![30, 31, 32, 33],
             tags: Default::default(),
+            sam_text: None,
         }
     }
 
