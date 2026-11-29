@@ -739,7 +739,7 @@
         {
           "dump": "Bcf2Dump",
           "golden": "crates/htsjdk-vcf/tests/data/bcf2.txt.gz",
-          "why": "From the pinned container on a real x86-64 runner, published as the candidate-goldens-bcf2 artefact of the golden-pending run of htsjdk-rs #251 (run 39030471324), and identical to a local run under Picard 3.5.0's htsjdk 5.0.0 apart from the run's paths. 60 rows: 15 cases with their VCF texts, 18 written BCFs and 6 VCFs read back from them, 9 refusals of the writer and 9 damaged BCFs read, with the reader's wrapping of each message."
+          "why": "From the pinned container on a real x86-64 runner, published as the candidate-goldens-bcf2 artefact of the golden-pending run of htsjdk-rs #251 (run 39030471324), and identical to a local run under Picard 3.5.0's htsjdk 5.0.0 apart from the run's paths. 80 rows: 20 cases with their VCF texts, 30 outputs of the three conversions, 10 refusals of the writer, 9 damaged BCFs read with the reader's wrapping of each message, and one BCF with MISSING inside its vectors read. The 20 rows of the five missing-value cases (missing-lists, missing-intinfo-all, missing-intinfo-dot, missing-ad, interior) and of interior-missing are from a local run of this dump against the htsjdk 5.0.0 jar (OpenJDK 17, macOS arm64), whose other 60 rows equal the CI rows above byte for byte once its path is replaced by /work; CI re-derives all of them in the pinned container."
         }
       ]
     },
