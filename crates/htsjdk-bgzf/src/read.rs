@@ -112,6 +112,8 @@ pub struct BgzfReader<R: Read> {
     has_block: bool,
     check_crcs: bool,
     eof: bool,
+    /// Pass over empty blocks rather than answer the end at one, as `GZIPInputStream` does.
+    read_through: bool,
     /// The compressed block, reused between blocks.
     ///
     /// A BGZF stream is a long run of blocks of at most 64 KiB, and allocating -- and ZEROING --
@@ -142,6 +144,7 @@ impl<R: Read> BgzfReader<R> {
             has_block: false,
             check_crcs: false, // matches BlockGunzipper's default
             eof: false,
+            read_through: false,
             scratch: Vec::new(),
             spare: Vec::new(),
             inflater: None,
@@ -161,6 +164,16 @@ impl<R: Read> BgzfReader<R> {
             reader.ahead = Some(ReadAhead::new(threads));
         }
         reader
+    }
+
+    /// Read through empty blocks, as `java.util.zip.GZIPInputStream` reads through gzip members:
+    /// what tribble's whole-file reader of a `.vcf.gz` (`TribbleIndexedFeatureReader`'s
+    /// `WFIterator`) stands on, where htsjdk reads the BGZF with that and not with
+    /// `BlockCompressedInputStream`. Off by default: then a `read` that starts at the end of a
+    /// block whose next block is empty answers 0, the end, as `BlockCompressedInputStream.read`
+    /// answers -1, and one that meets an empty block after copying stops short there.
+    pub fn set_read_through(&mut self, read_through: bool) {
+        self.read_through = read_through;
     }
 
     /// Ports `setCheckCrcs`. Off by default, as in htsjdk.
@@ -318,6 +331,28 @@ impl<R: Read> BgzfReader<R> {
         });
     }
 
+    /// `available()`: a used-up block, or none yet, is replaced by the next one, empty or not
+    /// (the end is an empty block at the stream's offset); a refusal holds the refused block,
+    /// empty, as `readBlock` does before it rethrows.
+    fn available(&mut self) -> io::Result<usize> {
+        if self.read_through {
+            self.fill()?;
+        } else if !self.has_block || self.offset >= self.current.len() {
+            let address = self.handed_offset;
+            let next = self
+                .next_block()
+                .inspect_err(|_| self.install_empty(address));
+            match next? {
+                Some(block) => self.install(block),
+                None => {
+                    let address = self.handed_offset;
+                    self.install_empty(address);
+                }
+            }
+        }
+        Ok(self.current.len().saturating_sub(self.offset))
+    }
+
     fn fill(&mut self) -> io::Result<()> {
         while self.offset >= self.current.len() {
             let address = self.handed_offset;
@@ -421,25 +456,33 @@ impl<R: Read + Seek> BgzfReader<R> {
 }
 
 impl<R: Read> Read for BgzfReader<R> {
+    /// `BlockCompressedInputStream.read(byte[], int, int)`: copies across blocks until `out` is
+    /// full or the next block is empty, answering 0 where a call finds nothing.
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if out.is_empty() {
-            return Ok(0);
+        let mut n = 0;
+        while n < out.len() {
+            // Read through, a call answers one block, so a refusal waits for the next call.
+            if self.read_through && n > 0 {
+                break;
+            }
+            let available = self.available()?;
+            if available == 0 || (self.read_through && self.eof) {
+                break;
+            }
+            let k = available.min(out.len() - n);
+            out[n..n + k].copy_from_slice(&self.current[self.offset..self.offset + k]);
+            self.offset += k;
+            n += k;
         }
-        self.fill()?;
-        if self.eof && self.offset >= self.current.len() {
-            return Ok(0);
-        }
-        let n = (self.current.len() - self.offset).min(out.len());
-        out[..n].copy_from_slice(&self.current[self.offset..self.offset + n]);
-        self.offset += n;
         Ok(n)
     }
 }
 
 impl<R: Read> BufRead for BgzfReader<R> {
-    /// The rest of the current block, so a caller can parse in place rather than copy.
+    /// The rest of the current block, read in as `available()` reads it: empty where a `read`
+    /// would answer the end.
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
-        self.fill()?;
+        self.available()?;
         Ok(&self.current[self.offset.min(self.current.len())..])
     }
 
@@ -808,6 +851,19 @@ pub struct EmptyBlocks {
     pub last: bool,
 }
 
+/// Whether htsjdk 5.0.0's `BinaryCodec.readBytes` of the inflated bytes `[from, to)`, its
+/// `read` calls over a `BlockCompressedInputStream`, meets the end before `to`: a call that starts
+/// where empty blocks sit answers -1, and one that stops short at a run of two or more leaves the
+/// next call to start at the second. [`BgzfReader`]'s own `read` answers so call by call; this is
+/// the same rule for a reader that holds the whole file inflated, with `runs` from
+/// [`empty_block_runs`].
+pub fn read_fully_ends_early(runs: &[EmptyBlocks], from: usize, to: usize) -> bool {
+    to > from
+        && runs
+            .iter()
+            .any(|r| r.offset == from || (r.offset > from && r.offset < to && r.count >= 2))
+}
+
 /// Every run of empty blocks in a BGZF stream, read off the block footers without inflating.
 /// The walk stops at the first damaged block, which [`decompress_all`] refuses.
 pub fn empty_block_runs(bytes: &[u8]) -> Vec<EmptyBlocks> {
@@ -1019,6 +1075,65 @@ mod tests {
             let serial = trace(case, 1);
             for threads in [2, 3, 8] {
                 assert_eq!(trace(case, threads), serial, "case {i}, {threads} threads");
+            }
+        }
+    }
+
+    /// The rule [`read_fully_ends_early`] states over `empty_block_runs` is the one `BgzfReader`
+    /// answers call by call, on random files of random runs read in random fields.
+    #[test]
+    fn the_rule_over_runs_is_the_readers() {
+        use std::io::Write;
+        let mut seed = 11u64;
+        let mut next = move |n: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as usize % n
+        };
+        let raw: Vec<u8> = (0..3000).map(|i| (i % 251) as u8).collect();
+        for _ in 0..400 {
+            let mut cuts: Vec<usize> = (0..next(5)).map(|_| next(raw.len() + 1)).collect();
+            cuts.sort();
+            let mut file = Vec::new();
+            let mut at = 0;
+            for &cut in &cuts {
+                let mut w = crate::BgzfWriter::new(Vec::new());
+                w.write_all(&raw[at..cut]).unwrap();
+                file.extend(w.into_inner_without_terminator().unwrap());
+                for _ in 0..1 + next(3) {
+                    file.extend_from_slice(&crate::EMPTY_GZIP_BLOCK);
+                }
+                at = cut;
+            }
+            let mut w = crate::BgzfWriter::new(Vec::new());
+            w.write_all(&raw[at..]).unwrap();
+            file.extend(w.into_inner().unwrap());
+            let runs = empty_block_runs(&file);
+
+            let mut reader = BgzfReader::new(&file[..]);
+            let mut from = 0;
+            while from < raw.len() {
+                let to = (from + 1 + next(700)).min(raw.len());
+                let mut field = vec![0u8; to - from];
+                let mut got = 0;
+                let ended = loop {
+                    if got == field.len() {
+                        break false;
+                    }
+                    match reader.read(&mut field[got..]).unwrap() {
+                        0 => break true,
+                        n => got += n,
+                    }
+                };
+                assert_eq!(
+                    ended,
+                    read_fully_ends_early(&runs, from, to),
+                    "{cuts:?} [{from}, {to})"
+                );
+                if ended {
+                    break;
+                }
+                assert_eq!(field, raw[from..to]);
+                from = to;
             }
         }
     }

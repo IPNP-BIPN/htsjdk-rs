@@ -441,7 +441,8 @@ impl From<std::io::Error> for StreamError {
 /// header is read by [`VcfStreamReader::new`], then [`VcfStreamReader::records`] yields what
 /// [`read_vcf_with`] would have put in [`VcfFile::records`], one by one, with the same codec state.
 ///
-/// A `.vcf.gz` is `BufReader::new(BgzfReader::new(file))`. `#` lines in the body are skipped, as
+/// A `.vcf.gz` is a `BgzfReader` of the file with `set_read_through(true)`: htsjdk's whole-file
+/// read inflates it with `GZIPInputStream`, which reads through empty blocks. `#` lines in the body are skipped, as
 /// [`VcfFile::skipped`] records them. The one difference is deliberate: a deferred genotype parse
 /// names the counter and columns of the latest record read rather than the file's last, which is
 /// what htsjdk's codec holds while a `VCFFileReader` is iterated.

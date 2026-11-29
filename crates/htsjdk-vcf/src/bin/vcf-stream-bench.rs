@@ -60,7 +60,9 @@ fn main() {
             // `BGZF_THREADS` inflates ahead on that many threads; `BgzfReader` is its own buffer.
             let threads = std::env::var("BGZF_THREADS").map_or(0, |t| t.parse().unwrap());
             let input: Box<dyn std::io::BufRead> = if gz {
-                Box::new(BgzfReader::with_threads(BufReader::new(file), threads))
+                let mut bgzf = BgzfReader::with_threads(BufReader::new(file), threads);
+                bgzf.set_read_through(true);
+                Box::new(bgzf)
             } else {
                 Box::new(BufReader::new(file))
             };

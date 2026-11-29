@@ -106,12 +106,6 @@ fn answers(file: &[u8], wanted: &[String], threads: usize) -> Vec<String> {
     out
 }
 
-/// Operations the port answers differently, by one difference that is not the seek's. A Java
-/// `read` that starts at the end of a block whose next block is empty answers -1 and holds that
-/// block, so the pointer after it is the empty block's; the port's `Read` passes over empty blocks,
-/// and stands at the end of the file. Both read nothing.
-const KNOWN: &[(&str, usize)] = &[("three", 6), ("concat", 7)];
-
 #[test]
 fn a_seek_answers_as_htsjdk_5_0_0_answers() {
     let cases = golden();
@@ -131,10 +125,6 @@ fn a_seek_answers_as_htsjdk_5_0_0_answers() {
             let got = answers(file, wanted, threads);
             assert_eq!(got.len(), wanted.len());
             for (i, (got, wanted)) in got.iter().zip(wanted).enumerate() {
-                if KNOWN.contains(&(name.as_str(), i)) {
-                    assert_ne!(got, wanted, "{name} {i} now matches: take it off KNOWN");
-                    continue;
-                }
                 assert_eq!(got, wanted, "{name}, {threads} threads, operation {i}");
             }
         }

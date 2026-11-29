@@ -169,6 +169,15 @@ pub fn uncompress(bytes: &[u8], separator: u8) -> Result<Vec<u8>, NxError> {
         decode_name(&mut streams, &mut decoded, i)?;
         decoded.out.push(separator);
     }
+    // 5.0.0 puts the names into a buffer of the declared length: longer overflows it, shorter
+    // leaves zeros at the end.
+    if decoded.out.len() > length {
+        return Err(NxError::Cram(
+            "java.nio.BufferOverflowException: the names decode longer than the declared length"
+                .to_string(),
+        ));
+    }
+    decoded.out.resize(length, 0);
     Ok(decoded.out)
 }
 
@@ -263,7 +272,15 @@ fn decode_name(
         match token_type {
             TOKEN_CHAR => {
                 let c = streams.get(position, TOKEN_CHAR)?.byte()?;
-                decoded.out.push(c);
+                if c.is_ascii() {
+                    decoded.out.push(c);
+                } else {
+                    // `(char) byte` sign-extends to U+FF80..U+FFFF, three bytes in UTF-8.
+                    let c = char::from_u32(u32::from(c as i8 as i16 as u16)).unwrap_or('\u{FFFD}');
+                    decoded
+                        .out
+                        .extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+                }
             }
             TOKEN_STRING => {
                 let stream = streams.get(position, TOKEN_STRING)?;
@@ -272,7 +289,14 @@ fn decode_name(
                     .iter()
                     .position(|&b| b == 0)
                     .ok_or(NxError::Truncated)?;
-                decoded.out.extend_from_slice(&rest[..end]);
+                let text = &rest[..end];
+                if text.is_ascii() {
+                    decoded.out.extend_from_slice(text);
+                } else {
+                    decoded
+                        .out
+                        .extend_from_slice(String::from_utf8_lossy(text).as_bytes());
+                }
                 stream.pos += end + 1;
             }
             TOKEN_DIGITS => {

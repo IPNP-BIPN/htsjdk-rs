@@ -38,7 +38,7 @@ fn main() {
         }
         "stream" => {
             let file = BufReader::new(std::fs::File::open(&path).unwrap());
-            BamStreamReader::new(BgzfReader::new(file))
+            BamStreamReader::from_file(BgzfReader::new(file))
                 .unwrap()
                 .fold((0, 0), |t, r| tally(t, &r.unwrap()))
         }
@@ -46,7 +46,7 @@ fn main() {
         "ahead" => {
             let threads = std::env::var("BGZF_THREADS").map_or(2, |t| t.parse().unwrap());
             let file = BufReader::new(std::fs::File::open(&path).unwrap());
-            BamStreamReader::new(BgzfReader::with_threads(file, threads))
+            BamStreamReader::from_file(BgzfReader::with_threads(file, threads))
                 .unwrap()
                 .fold((0, 0), |t, r| tally(t, &r.unwrap()))
         }

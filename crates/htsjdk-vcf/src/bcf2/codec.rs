@@ -935,8 +935,23 @@ impl From<Bcf2Error> for Bcf2StreamError {
 
 /// Appends up to `n` more bytes of `input` to `buf`, fewer only at the end of the input.
 fn read_up_to(input: &mut impl std::io::Read, buf: &mut Vec<u8>, n: u64) -> std::io::Result<()> {
-    use std::io::Read;
-    input.take(n).read_to_end(buf).map(|_| ())
+    // Not `take(n).read_to_end`: on a reader without `read_buf` that zeroes all of `buf`'s spare
+    // capacity on every call, and `buf` is the reused record. A step at a time, so a damaged
+    // length cannot size the buffer.
+    let mut left = n;
+    while left > 0 {
+        let start = buf.len();
+        buf.resize(start + left.min(1 << 12) as usize, 0);
+        let read = input.read(&mut buf[start..]);
+        buf.truncate(start + *read.as_ref().unwrap_or(&0));
+        match read {
+            Ok(0) => break,
+            Ok(got) => left -= got as u64,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// A BCF file read one record at a time from an uncompressed stream (wrap a BGZF file in

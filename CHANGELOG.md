@@ -19,6 +19,19 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
   `bgzf-seek` holds it to 5.0.0 on whole, unterminated, concatenated, cut and empty files. At the
   end of the stream the pointer is now the end's, as `processNextBlock`'s empty block puts it, and
   after a refused block it is that block's, as `readBlock` holds it.
+- **`BgzfReader`'s `read` is `BlockCompressedInputStream.read` of 5.0.0**: it copies across
+  blocks, stops short at an empty block, and answers 0, the end, where a call starts at the end
+  of a block whose next block is empty (`samtools cat`, an EOF marker mid-file). Before, it read
+  through. `set_read_through(true)` keeps that for what htsjdk inflates with `GZIPInputStream`, as
+  tribble's whole-file `.vcf.gz` read does. `read_fully_ends_early` is the same rule over
+  `empty_block_runs`, for a reader holding the file inflated, and `BamReader::with_empty_blocks`
+  uses it; a test holds it to the reader call for call.
+- **`BamStreamReader` reads as `BAMFileReader` does**: one `BinaryCodec.readBytes` per header and
+  record field (a record whole in the block at hand is one copy), a record ahead as
+  `BAMFileIterator` reads, so the record before a refusal is not handed out, and
+  `BamStreamReader::from_file` seeks to the first record as a file's iterator does. Suite
+  `bam-empty-block`'s 28 cases now pass streamed too, on one thread and four. It takes a
+  `BufRead`, which `BgzfReader` is.
 - **`BgzfReader::with_threads`: blocks inflated ahead on threads of its own**, eight a wake-up,
   at most 16 per thread ahead (2 MiB a thread); every answer, refusal and pointer is the serial
   reader's, at its place. `BgzfReader` is also a `BufRead` over its block, so a `BufReader` in
@@ -39,6 +52,10 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
   5.0.0's `SamReader` does: invisible inside a field, the end of the records at a record's length,
   a premature EOF elsewhere. `htsjdk_bgzf::empty_block_runs` finds them. `BamReader::new` is
   unchanged. Oracle-backed by `bam-empty-block` (28 cases).
+- **CRAM 3.1 names past 0x7F decode as 5.0.0 in the fast name tokeniser too**: a char token's
+  byte sign-extended, a string's bytes as Java's `String`, the names cut or padded to the declared
+  length, as the first port now does; the differential test holds the two together again.
+- **A streamed BCF no longer zeroes its record buffer per record**, the same `read_to_end`.
 - **A streamed BAM no longer zeroes 64 KiB per record**: `BamStreamReader` read each record
   through `take(n).read_to_end`, which on a reader without `read_buf` initialises all of the
   buffer's spare capacity on every call. Streaming NA12878 chr20 (17.7 M records) takes 7.4 s of

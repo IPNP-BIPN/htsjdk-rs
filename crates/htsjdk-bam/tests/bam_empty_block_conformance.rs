@@ -8,8 +8,8 @@
 
 use std::io::{Read, Write};
 
-use htsjdk_bam::reader::BamReader;
-use htsjdk_bgzf::{decompress_all, empty_block_runs, BgzfWriter, EMPTY_GZIP_BLOCK};
+use htsjdk_bam::reader::{BamReader, BamStreamReader};
+use htsjdk_bgzf::{decompress_all, empty_block_runs, BgzfReader, BgzfWriter, EMPTY_GZIP_BLOCK};
 
 fn from_hex(s: &str) -> Vec<u8> {
     (0..s.len() / 2)
@@ -26,7 +26,7 @@ fn deflate(bytes: &[u8]) -> Vec<u8> {
     w.into_inner_without_terminator().unwrap()
 }
 
-fn read(raw: &[u8], cuts: &[(usize, usize)]) -> String {
+fn file(raw: &[u8], cuts: &[(usize, usize)]) -> Vec<u8> {
     let mut file = Vec::new();
     let mut at = 0;
     for &(offset, count) in cuts {
@@ -38,7 +38,29 @@ fn read(raw: &[u8], cuts: &[(usize, usize)]) -> String {
     }
     file.extend(deflate(&raw[at..]));
     file.extend_from_slice(&EMPTY_GZIP_BLOCK);
+    file
+}
 
+/// What `BamStreamReader` reads off the file, as `SamReaderFactory` opens one.
+fn stream(raw: &[u8], cuts: &[(usize, usize)], threads: usize) -> String {
+    let file = file(raw, cuts);
+    let bgzf = BgzfReader::with_threads(std::io::Cursor::new(file), threads);
+    let mut names = Vec::new();
+    let reader = match BamStreamReader::from_file(bgzf) {
+        Ok(r) => r,
+        Err(_) => return "err after ".to_string(),
+    };
+    for record in reader {
+        match record {
+            Ok(r) => names.push(r.read_name),
+            Err(_) => return format!("err after {}", names.join(",")),
+        }
+    }
+    format!("ok {}", names.join(","))
+}
+
+fn read(raw: &[u8], cuts: &[(usize, usize)]) -> String {
+    let file = file(raw, cuts);
     let plain = decompress_all(&file).unwrap();
     assert_eq!(plain, raw, "the cuts keep the bytes");
     let mut names = Vec::new();
@@ -82,6 +104,14 @@ fn empty_blocks_end_or_break_the_records_where_5_0_0_does() {
             _ => f[3].to_string(),
         };
         assert_eq!(read(&raw, &cuts), want, "{}", f[1]);
+        for threads in [1, 4] {
+            assert_eq!(
+                stream(&raw, &cuts, threads),
+                want,
+                "{} streamed, {threads} threads",
+                f[1]
+            );
+        }
         checked += 1;
     }
     assert_eq!(checked, 28);
