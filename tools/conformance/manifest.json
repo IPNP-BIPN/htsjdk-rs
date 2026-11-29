@@ -1000,7 +1000,7 @@
         {
           "dump": "SmartMergeDump",
           "golden": "crates/htsjdk-vcf/tests/data/smart_merge_headers.txt.gz",
-          "why": "From the pinned container on a real x86-64 runner, published as the golden-pending artefact of the run that added this suite. 16 rows, no corrections \u2014 to the golden. It corrected the port three times before a single row was compared: the prepended fileformat line, the version being a field rather than a line, and both promotion arms being no-ops."
+          "why": "From the pinned container on a real x86-64 runner, published as the golden-pending artefact of the run that added this suite. 16 rows, no corrections \u2014 to the golden. It corrected the port three times before a single row was compared: the prepended fileformat line, the version being a field rather than a line, and both promotion arms being no-ops. The two dictionaries-* merges and the six index and sorted rows of the three contig merges (25 rows in all) are from a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64), whose other 17 rows equal the CI rows byte for byte; CI re-derives all of them in the pinned container."
         }
       ]
     },

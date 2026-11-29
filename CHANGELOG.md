@@ -60,6 +60,11 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
   their ID as `AbstractVCFCodec` builds them, where they were kept verbatim under their key alone:
   two `##ALT` lines no longer collapse into one when headers are merged, and each renders `ID`
   first.
+- **Merged VCF headers keep 5.0.0's contigs again**: each contig keeps the index it had in its own
+  header, and `VcfHeader::sorted_lines` (what the writer writes) keeps one contig per index, as the
+  header's `TreeSet` does, so of differing dictionaries only the first header's index range is
+  written. #296 had taken 6.0.0's #1878, which renumbers them; the port's sorted view had kept
+  every contig, interleaved. Oracle-backed by two new `smart_merge_headers` cases.
 - **VCF reads and refuses as 5.0.0 again**: a space in INFO is refused (`does not allow for
   whitespace in the INFO field`), and `as_int` and `as_int_list` throw `NumberFormatException` on
   a `.` substring and `as_double` on any missing value, where #291 had taken 6.0.0's #1825, #1849

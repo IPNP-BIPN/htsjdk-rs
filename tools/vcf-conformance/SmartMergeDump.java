@@ -21,6 +21,8 @@
  * Output:
  *
  *     merged\t<label>\t<count>\t<rendered lines, joined by |>
+ *     index\t<label>\t<each merged contig as ID@index, joined by |>
+ *     sorted\t<label>\t<new VCFHeader(merged).getMetaDataInSortedOrder(), fileformat left out>
  *     warn\t<label>\t<message>
  *     err\t<label>\t<class>:<message>
  *
@@ -106,6 +108,15 @@ public class SmartMergeDump {
         merge("contigs", headers(
                 lines(contig("chr2", 1), contig("chr1", 0)),
                 lines(contig("chr3", 2))));
+        // Dictionaries that differ (htsjdk 6.0.0 #1878, not taken). Each contig keeps the index it
+        // had in its own header, so chr1 and chr2 sit at chr3's and chr4's; the header's TreeSet
+        // then keeps one contig per index, and the writer writes chr3 and chr4 only.
+        merge("dictionaries-subset-first", headers(
+                lines(contig("chr3", 0), contig("chr4", 1)),
+                lines(contig("chr1", 0), contig("chr2", 1), contig("chr3", 2), contig("chr4", 3))));
+        merge("dictionaries-disjoint", headers(
+                lines(contig("x", 0), contig("y", 1)),
+                lines(contig("p", 0), contig("q", 1))));
 
         // The version policy, which throws a different class from everything else.
         merge("version-43-and-42", List.of(withVersion(VCFHeaderVersion.VCF4_3, dpInt),
@@ -165,5 +176,23 @@ public class SmartMergeDump {
         }
         System.out.printf("merged\t%s\t%d\t%s%n", label, rendered.size(),
                 rendered.stream().collect(Collectors.joining("|")));
+        if (!label.startsWith("contigs") && !label.startsWith("dictionaries")) {
+            return;
+        }
+        final List<String> indexes = new ArrayList<>();
+        for (final VCFHeaderLine line : merged) {
+            if (line instanceof VCFContigHeaderLine) {
+                indexes.add(((VCFContigHeaderLine) line).getID() + "@"
+                        + ((VCFContigHeaderLine) line).getContigIndex());
+            }
+        }
+        System.out.printf("index\t%s\t%s%n", label, String.join("|", indexes));
+        final List<String> sorted = new ArrayList<>();
+        for (final VCFHeaderLine line : new VCFHeader(merged).getMetaDataInSortedOrder()) {
+            if (!VCFHeaderVersion.isFormatString(line.getKey())) {
+                sorted.add(line.toString());
+            }
+        }
+        System.out.printf("sorted\t%s\t%s%n", label, String.join("|", sorted));
     }
 }

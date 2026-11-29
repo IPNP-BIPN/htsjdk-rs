@@ -133,6 +133,19 @@ fn sources(label: &str) -> (Vec<VcfHeader>, Vec<Option<&'static str>>) {
         ),
         // The version cases: the dump built these through `new VCFHeader(set)`, which leaves the
         // version field null however the set is labelled. That is the whole point of the case.
+        "dictionaries-subset-first" => two(
+            vec![contig("chr3", 0), contig("chr4", 1)],
+            vec![
+                contig("chr1", 0),
+                contig("chr2", 1),
+                contig("chr3", 2),
+                contig("chr4", 3),
+            ],
+        ),
+        "dictionaries-disjoint" => two(
+            vec![contig("x", 0), contig("y", 1)],
+            vec![contig("p", 0), contig("q", 1)],
+        ),
         "version-43-and-42" | "version-43-and-43" | "version-42-and-41" => {
             two(vec![dp_int.clone()], vec![dp_int])
         }
@@ -141,7 +154,7 @@ fn sources(label: &str) -> (Vec<VcfHeader>, Vec<Option<&'static str>>) {
     }
 }
 
-fn run(label: &str) -> Result<String, MergeError> {
+fn merge(label: &str) -> Result<Vec<HeaderLine>, MergeError> {
     let (headers, versions) = sources(label);
     let sources: Vec<Source> = headers
         .iter()
@@ -151,7 +164,11 @@ fn run(label: &str) -> Result<String, MergeError> {
             version: *version,
         })
         .collect();
-    smart_merge_headers(&sources, true).map(|(merged, _)| {
+    smart_merge_headers(&sources, true).map(|(merged, _)| merged)
+}
+
+fn run(label: &str) -> Result<String, MergeError> {
+    merge(label).map(|merged| {
         merged
             .iter()
             .map(HeaderLine::render)
@@ -165,6 +182,7 @@ fn every_merge_renders_as_the_reference_does() {
     let text = golden();
     let mut compared = 0usize;
     let mut refused = 0usize;
+    let mut contig_rows = 0usize;
 
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("merged\t") {
@@ -183,6 +201,27 @@ fn every_merge_renders_as_the_reference_does() {
                 "{label}: line count"
             );
             compared += 1;
+        } else if let Some(rest) = line.strip_prefix("index\t") {
+            // htsjdk 5.0.0: each contig keeps the index it had in its own header (6.0.0's #1878
+            // renumbers them; not taken).
+            let (label, expected) = rest.split_once('\t').expect("label and indexes");
+            let ours: Vec<String> = merge(label)
+                .expect("merges")
+                .iter()
+                .filter_map(|line| match line {
+                    HeaderLine::Contig { index, fields } => Some(format!("{}@{index}", fields[0].1)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ours.join("|"), expected, "{label}: contig indexes");
+            contig_rows += 1;
+        } else if let Some(rest) = line.strip_prefix("sorted\t") {
+            // What the writer writes: `new VCFHeader(merged)`'s TreeSet keeps one contig per index.
+            let (label, expected) = rest.split_once('\t').expect("label and lines");
+            let merged = header(merge(label).expect("merges"));
+            let ours: Vec<String> = merged.sorted_lines().iter().map(|l| l.render()).collect();
+            assert_eq!(ours.join("|"), expected, "{label}: sorted lines");
+            contig_rows += 1;
         } else if let Some(rest) = line.strip_prefix("err\t") {
             let (label, expected) = rest.split_once('\t').expect("label and error");
             let error = run(label).expect_err("the reference refused");
@@ -194,7 +233,8 @@ fn every_merge_renders_as_the_reference_does() {
         }
     }
 
-    assert_eq!(compared, 16, "the golden changed size");
+    assert_eq!(compared, 18, "the golden changed size");
+    assert_eq!(contig_rows, 6, "index and sorted rows of the three contig merges");
     assert!(refused > 0, "the golden lost the collision that throws");
     println!("smartMergeHeaders: {compared} merges, {refused} refused");
 }

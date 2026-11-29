@@ -325,7 +325,9 @@ impl VcfHeader {
 
 impl VcfHeader {
     /// `getMetaDataInSortedOrder` without its prepended `fileformat` line: the lines the writer
-    /// writes, in the order it writes them, a line rendering like an earlier one dropped.
+    /// writes, in the order it writes them, a line rendering like an earlier one dropped, and a
+    /// contig at an earlier contig's index dropped too, as `VCFContigHeaderLine.compareTo` makes
+    /// the header's `TreeSet` drop it (a merge of differing dictionaries leaves such contigs).
     pub fn sorted_lines(&self) -> Vec<&HeaderLine> {
         let mut sorted: Vec<(SortKey, String, &HeaderLine)> = self
             .lines
@@ -334,7 +336,7 @@ impl VcfHeader {
             .map(|l| (l.sort_key(), l.render(), l))
             .collect();
         sorted.sort_by(|a, b| a.0.cmp(&b.0));
-        sorted.dedup_by(|a, b| a.1 == b.1);
+        sorted.dedup_by(|a, b| a.1 == b.1 || (a.0.index.is_some() && a.0.index == b.0.index));
         sorted.into_iter().map(|(_, _, line)| line).collect()
     }
 }
