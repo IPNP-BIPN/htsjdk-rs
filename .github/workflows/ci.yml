@@ -214,76 +214,76 @@ jobs:
             suites: "tribble-bed tribble-interval-list tribble-vcf-candecode zlib bgzf"
           - group: oracle-backed
             index: "2/19"
-            slug: "bgzf-termination-bgzf-seek-bam-codec-bam-file-bam-header-version"
-            suites: "bgzf-termination bgzf-seek bam-codec bam-file bam-header-version"
+            slug: "bgzf-termination-bgzf-seek-bam-codec-bam-empty-block-bam-file"
+            suites: "bgzf-termination bgzf-seek bam-codec bam-empty-block bam-file"
           - group: oracle-backed
             index: "3/19"
-            slug: "fasta-reference-writer-indexed-fasta-bam-reheader-bam-gather-bam-tag-read"
-            suites: "fasta-reference-writer indexed-fasta bam-reheader bam-gather bam-tag-read"
+            slug: "bam-header-version-fasta-reference-writer-indexed-fasta-bam-reheader-bam-gather"
+            suites: "bam-header-version fasta-reference-writer indexed-fasta bam-reheader bam-gather"
           - group: oracle-backed
             index: "4/19"
-            slug: "quality-util-query-duplicate-scoring-downsampling-filter"
-            suites: "quality-util query duplicate-scoring downsampling filter"
+            slug: "bam-tag-read-quality-util-query-duplicate-scoring-downsampling"
+            suites: "bam-tag-read quality-util query duplicate-scoring downsampling"
           - group: oracle-backed
             index: "5/19"
-            slug: "histogram-sam-text-sam-file-validator-bai"
-            suites: "histogram sam-text sam-file validator bai"
+            slug: "filter-histogram-sam-text-sam-file-sam-empty-field"
+            suites: "filter histogram sam-text sam-file sam-empty-field"
           - group: oracle-backed
             index: "6/19"
-            slug: "sbi-build-index-samfiles-tabix-index-textual-index"
-            suites: "sbi build-index samfiles tabix-index textual-index"
+            slug: "validator-bai-sbi-build-index-samfiles"
+            suites: "validator bai sbi build-index samfiles"
           - group: oracle-backed
             index: "7/19"
-            slug: "interval-list-vcf-header-vcf-header-parse-vcf-header-lines-vcf-record"
-            suites: "interval-list vcf-header vcf-header-parse vcf-header-lines vcf-record"
+            slug: "tabix-index-textual-index-interval-list-vcf-header-vcf-header-parse"
+            suites: "tabix-index textual-index interval-list vcf-header vcf-header-parse"
           - group: oracle-backed
             index: "8/19"
-            slug: "vcf-file-vcf-record-parse-vcf-genotype-parse-vcf-lazy-writer-samples-vcf-lazy-genotypes"
-            suites: "vcf-file vcf-record-parse vcf-genotype-parse vcf-lazy-writer-samples vcf-lazy-genotypes"
+            slug: "vcf-header-lines-vcf-record-vcf-file-vcf-record-parse-vcf-genotype-parse"
+            suites: "vcf-header-lines vcf-record vcf-file vcf-record-parse vcf-genotype-parse"
           - group: oracle-backed
             index: "9/19"
-            slug: "vcf-deferred-genotypes-vcf-read-vcf-index-on-the-fly-bcf2-vcf-genotype-likelihoods"
-            suites: "vcf-deferred-genotypes vcf-read vcf-index-on-the-fly bcf2 vcf-genotype-likelihoods"
+            slug: "vcf-lazy-writer-samples-vcf-lazy-genotypes-vcf-deferred-genotypes-vcf-read-vcf-index-on-the-fly"
+            suites: "vcf-lazy-writer-samples vcf-lazy-genotypes vcf-deferred-genotypes vcf-read vcf-index-on-the-fly"
           - group: oracle-backed
             index: "10/19"
-            slug: "vcf-chromosome-counts-vcf-genotype-type-vcf-attribute-type-rg-checksum-cigar-clip"
-            suites: "vcf-chromosome-counts vcf-genotype-type vcf-attribute-type rg-checksum cigar-clip"
+            slug: "bcf2-vcf-genotype-likelihoods-vcf-chromosome-counts-vcf-genotype-type-vcf-attribute-type"
+            suites: "bcf2 vcf-genotype-likelihoods vcf-chromosome-counts vcf-genotype-type vcf-attribute-type"
           - group: oracle-backed
             index: "11/19"
-            slug: "cigar-clip-3prime-mateinfo-format-percentile-fastmath-exp"
-            suites: "cigar-clip-3prime mateinfo format percentile fastmath-exp"
+            slug: "rg-checksum-cigar-clip-cigar-clip-3prime-mateinfo-format"
+            suites: "rg-checksum cigar-clip cigar-clip-3prime mateinfo format"
           - group: oracle-backed
             index: "12/19"
-            slug: "gamma-erf-normal-saddle-point-binomial-inverse-variant-comparator-smart-merge-headers"
-            suites: "gamma-erf-normal saddle-point binomial-inverse variant-comparator smart-merge-headers"
+            slug: "percentile-fastmath-exp-gamma-erf-normal-saddle-point-binomial-inverse"
+            suites: "percentile fastmath-exp gamma-erf-normal saddle-point binomial-inverse"
           - group: oracle-backed
             index: "13/19"
-            slug: "tribble-index-tribble-index-write-cram-varint-cram-bit-stream-cram-core-codecs"
-            suites: "tribble-index tribble-index-write cram-varint cram-bit-stream cram-core-codecs"
+            slug: "variant-comparator-smart-merge-headers-tribble-index-tribble-index-write-cram-varint"
+            suites: "variant-comparator smart-merge-headers tribble-index tribble-index-write cram-varint"
           - group: oracle-backed
             index: "14/19"
-            slug: "cram-huffman-cram-external-codecs-cram-golomb-cram-encoding-factory-cram-compression-header"
-            suites: "cram-huffman cram-external-codecs cram-golomb cram-encoding-factory cram-compression-header"
+            slug: "cram-bit-stream-cram-core-codecs-cram-huffman-cram-external-codecs-cram-golomb"
+            suites: "cram-bit-stream cram-core-codecs cram-huffman cram-external-codecs cram-golomb"
           - group: oracle-backed
             index: "15/19"
-            slug: "cram-record-flags-cram-slice-blocks-cram-record-read-cram-record-write-cram-crai"
-            suites: "cram-record-flags cram-slice-blocks cram-record-read cram-record-write cram-crai"
+            slug: "cram-encoding-factory-cram-compression-header-cram-record-flags-cram-slice-blocks-cram-record-read"
+            suites: "cram-encoding-factory cram-compression-header cram-record-flags cram-slice-blocks cram-record-read"
           - group: oracle-backed
             index: "16/19"
-            slug: "cram-negotiation-cram-file-read-cram-data-loss-cram-container-cram-block"
-            suites: "cram-negotiation cram-file-read cram-data-loss cram-container cram-block"
+            slug: "cram-record-write-cram-crai-cram-negotiation-cram-file-read-cram-data-loss"
+            suites: "cram-record-write cram-crai cram-negotiation cram-file-read cram-data-loss"
           - group: oracle-backed
             index: "17/19"
-            slug: "cram-rans-cram-rans-order1-cram-preservation-map-cram-substitution-matrix-cram-encoding-map"
-            suites: "cram-rans cram-rans-order1 cram-preservation-map cram-substitution-matrix cram-encoding-map"
+            slug: "cram-name-tokeniser-cram-container-cram-block-cram-rans-cram-rans-order1"
+            suites: "cram-name-tokeniser cram-container cram-block cram-rans cram-rans-order1"
           - group: oracle-backed
             index: "18/19"
-            slug: "cram-tag-encoding-map-cram-slice-header-cram-read-features-cram-record-cigar-cram-restore-bases"
-            suites: "cram-tag-encoding-map cram-slice-header cram-read-features cram-record-cigar cram-restore-bases"
+            slug: "cram-preservation-map-cram-substitution-matrix-cram-encoding-map-cram-tag-encoding-map-cram-slice-header"
+            suites: "cram-preservation-map cram-substitution-matrix cram-encoding-map cram-tag-encoding-map cram-slice-header"
           - group: oracle-backed
             index: "19/19"
-            slug: "mersenne-twister"
-            suites: "mersenne-twister"
+            slug: "cram-read-features-cram-record-cigar-cram-restore-bases-mersenne-twister"
+            suites: "cram-read-features cram-record-cigar cram-restore-bases mersenne-twister"
     steps:
       - uses: actions/checkout@v7
 

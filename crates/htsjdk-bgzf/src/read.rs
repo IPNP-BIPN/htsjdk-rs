@@ -792,6 +792,44 @@ fn block_frame(bytes: &[u8]) -> Result<Option<(usize, usize)>, BgzfError> {
     Ok(Some((length, size)))
 }
 
+/// A run of consecutive empty BGZF blocks.
+///
+/// htsjdk 5.0.0's `BlockCompressedInputStream.read` returns -1 when a call starts with its block
+/// used up and the next block empty, and returns short when it meets one partway; the next call
+/// reads past it. What a reader then sees depends on where its calls start, so the inflated
+/// bytes alone cannot say: a reader that copies 5.0.0 needs these too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmptyBlocks {
+    /// The offset into the inflated stream the run sits at.
+    pub offset: usize,
+    /// How many empty blocks are in the run.
+    pub count: usize,
+    /// No block follows the run.
+    pub last: bool,
+}
+
+/// Every run of empty blocks in a BGZF stream, read off the block footers without inflating.
+/// The walk stops at the first damaged block, which [`decompress_all`] refuses.
+pub fn empty_block_runs(bytes: &[u8]) -> Vec<EmptyBlocks> {
+    let mut runs: Vec<EmptyBlocks> = Vec::new();
+    let (mut at, mut offset) = (0usize, 0usize);
+    while let Ok(Some((length, size))) = block_frame(&bytes[at..]) {
+        at += length;
+        match runs.last_mut() {
+            Some(run) if size == 0 && run.offset == offset => run.count += 1,
+            _ if size == 0 => runs.push(EmptyBlocks {
+                offset,
+                count: 1,
+                last: true,
+            }),
+            Some(run) => run.last = false,
+            None => {}
+        }
+        offset += size;
+    }
+    runs
+}
+
 fn decompress_serial(bytes: &[u8]) -> Result<Vec<u8>, BgzfError> {
     let mut reader = BgzfReader::new(bytes);
     let mut out = Vec::new();
