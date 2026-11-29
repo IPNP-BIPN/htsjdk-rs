@@ -226,8 +226,21 @@ fn the_streaming_bcf_reader_reads_what_the_whole_file_reader_reads() {
     use htsjdk_vcf::bcf2::codec::{read_bcf_with, Bcf2StreamError, Bcf2StreamReader};
     use htsjdk_vcf::reader::GenotypeParsing;
 
-    let files = golden_bcf_files();
+    let mut files = golden_bcf_files();
     assert!(files.len() >= 14, "{} files", files.len());
+    // The smallest file that reads, cut at every byte: the header's refusals and each record's.
+    let whole = files
+        .iter()
+        .filter(|(_, b)| {
+            read_bcf_with(b, GenotypeParsing::Eager).is_ok_and(|f| !f.records.is_empty())
+        })
+        .min_by_key(|(_, b)| b.len())
+        .expect("a file that reads")
+        .clone();
+    files.extend(
+        (0..whole.1.len())
+            .map(|cut| (format!("{} cut at {cut}", whole.0), whole.1[..cut].to_vec())),
+    );
     for (case, bytes) in &files {
         for parsing in [GenotypeParsing::Eager, GenotypeParsing::Deferred] {
             let whole = read_bcf_with(bytes, parsing);

@@ -27,9 +27,9 @@ echo "== cross-building the port for linux/amd64"
 docker run --rm --platform linux/amd64 -v "$PWD":/src -v "$OUT":/out -w /src rust:1.97 \
   bash -c 'set -e
     cargo build --release -p htsjdk-bgzf --features mimalloc --bin bgzf-bench --target-dir /out/amd64 2>&1 | tail -1
-    cargo build --release -p htsjdk-bam --features mimalloc --bin record-bench --bin bam-ops-bench \
+    cargo build --release -p htsjdk-bam --features mimalloc --bin record-bench --bin bam-ops-bench --bin bam-stream-bench \
       --target-dir /out/amd64 2>&1 | tail -1
-    cargo build --release -p htsjdk-vcf --features mimalloc --bin vcf-bench --bin vcf-ops-bench \
+    cargo build --release -p htsjdk-vcf --features mimalloc --bin vcf-bench --bin vcf-ops-bench --bin vcf-stream-bench \
       --target-dir /out/amd64 2>&1 | tail -1
     cargo build --release -p htsjdk-cram --features mimalloc --bin cram-bench --target-dir /out/amd64 2>&1 | tail -1
     cargo build --release -p htsjdk-metrics --features mimalloc --bin metrics-bench --target-dir /out/amd64 2>&1 \
@@ -88,6 +88,21 @@ docker run --rm --platform linux/amd64 -v "$PWD/tools/benchmark":/harness:ro -v 
         java -cp .:\$ORACLE_CP \$c /out $REPS || exit 1; done \
    && java -Dsamjdk.use_libdeflate=true -cp .:\$ORACLE_CP CramBench /out $REPS" \
   > "$OUT/ops-java.txt"
+
+# Peak memory of a whole-file read against a streaming one, one process per measurement so the
+# high-water mark is that read's alone, on files the steps above wrote. htsjdk collects its records
+# (whole) or only counts them (stream). Each line ends with both sides' record count and start sum.
+echo "== streaming reads, the port and htsjdk"
+STREAMED="/out/corpus.bam:bam /out/corpus.vcf:vcf /out/port_vcf_gz_write.vcf.gz:vcf /out/port_bcf_write.bcf:vcf"
+docker run --rm --platform linux/amd64 -v "$PWD/tools/benchmark":/harness:ro -v "$OUT":/out \
+  -w /work htsjdk-rs-oracle:5.0.0 \
+  "cp /harness/VcfStreamBench.java /harness/BamStreamBench.java /harness/Usage.java . \
+   && javac -cp \$ORACLE_CP -d . VcfStreamBench.java BamStreamBench.java Usage.java \
+   && for f in $STREAMED; do for m in whole stream; do \
+        echo \"\${f%%:*} \$m port \$(/out/amd64/release/\${f##*:}-stream-bench \$m \${f%%:*} | tr '\\n' ' ')\"; \
+        J=VcfStreamBench; [ \${f##*:} = bam ] && J=BamStreamBench; \
+        echo \"\${f%%:*} \$m htsjdk \$(java -cp .:\$ORACLE_CP \$J \$m \${f%%:*} | tr '\\n' ' ')\"; \
+      done; done" | tee "$OUT/stream.txt"
 
 echo "== bytes first"
 python3 - "$OUT" <<'PY'
