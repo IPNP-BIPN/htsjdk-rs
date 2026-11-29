@@ -427,7 +427,7 @@ fn order0_ways<const W: usize, S: Slot>(
     let mask = (1u64 << TOTAL_FREQ_SHIFT) - 1;
     let bytes = input.bytes;
 
-    for chunk in out[..end].chunks_exact_mut(W) {
+    for chunk in out[..end].as_chunks_mut::<W>().0 {
         if input.pos + 2 * W <= bytes.len() {
             let mut pos = input.pos;
             for r in 0..W {
