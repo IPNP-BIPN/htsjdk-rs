@@ -8,7 +8,7 @@ use htsjdk_bam::cigar::Cigar;
 use htsjdk_bam::header::{ReadGroup, SamHeader, SequenceRecord};
 use htsjdk_bam::record::BamRecord;
 use htsjdk_bam::tag::{Tag, TagValue};
-use htsjdk_cram::reader::{CramReader, ReferenceSource};
+use htsjdk_cram::reader::{CramError, CramReader, ReferenceSource};
 use htsjdk_cram::writer::{write_cram, write_cram_indexed, CramWriter};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -376,12 +376,12 @@ fn a_streamed_cram_reads_as_the_bytes_do() {
     }
 }
 
-/// htsjdk 6.0.0 #1855: a slice whose placed reads are all unmapped (an alignment end of 0). 5.0.0
-/// spanned it `0 - start + 1` and threw on the reference lookup; the port now spans the reads'
-/// starts, as 6.0.0 does. Starting at 1 the span was 0 in 5.0.0 and stays 0.
+/// A slice whose placed reads are all unmapped ends at 0. Starting past 1, its span is negative and
+/// htsjdk 5.0.0 throws `IllegalArgumentException: 99 > 0` from `Arrays.copyOfRange` at close (run
+/// against the 5.0.0 jars); starting at 1 the span is 0 and the CRAM is written. htsjdk 6.0.0's
+/// #1855 spans the reads' starts instead, which this port does not take.
 #[test]
-fn a_slice_of_placed_unmapped_reads_spans_their_starts() {
-    use md5::{Digest, Md5};
+fn a_slice_of_placed_unmapped_reads_past_1_is_refused_as_5_0_0_refuses_it() {
     let (header, mut source) = reference();
     let unmapped = |name: &str, start: i32, i: u64| {
         let mut r = record(name, 0, start, "*", contig(40, i), 0x4);
@@ -389,22 +389,19 @@ fn a_slice_of_placed_unmapped_reads_spans_their_starts() {
         r.mapping_quality = 0;
         r
     };
-    for (starts, span) in [([100, 120], 21), ([1, 1], 0)] {
-        let written = [unmapped("a", starts[0], 1), unmapped("b", starts[1], 2)];
-        let cram = write_cram(&header, &written, "file:///u.cram", &mut source).unwrap();
-        let walk = htsjdk_cram::file::read_file(&cram).unwrap();
-        let slice = &walk.containers[0].slices[0].header;
-        assert_eq!(
-            (slice.alignment_start, slice.alignment_span),
-            (starts[0], span)
-        );
-        if span > 0 {
-            let chr1 = source.sequence_bases("chr1").unwrap();
-            let from = starts[0] as usize - 1;
-            let expected: [u8; 16] = Md5::digest(&chr1[from..from + span as usize]).into();
-            assert_eq!(slice.reference_md5, expected);
-        }
-        let (_, read_back) = read(&cram, &mut source);
-        assert_eq!(read_back.len(), 2);
-    }
+    let written = [unmapped("a", 100, 1), unmapped("b", 120, 2)];
+    let error = write_cram(&header, &written, "file:///u.cram", &mut source).unwrap_err();
+    assert_eq!(error.java_exception(), "java.lang.IllegalArgumentException");
+    assert!(
+        matches!(&error, CramError::IllegalArgument(m) if m == "99 > 0"),
+        "{error:?}"
+    );
+
+    let written = [unmapped("a", 1, 1), unmapped("b", 1, 2)];
+    let cram = write_cram(&header, &written, "file:///u.cram", &mut source).unwrap();
+    let walk = htsjdk_cram::file::read_file(&cram).unwrap();
+    let slice = &walk.containers[0].slices[0].header;
+    assert_eq!((slice.alignment_start, slice.alignment_span), (1, 0));
+    let (_, read_back) = read(&cram, &mut source);
+    assert_eq!(read_back.len(), 2);
 }

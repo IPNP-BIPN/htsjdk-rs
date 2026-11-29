@@ -73,10 +73,11 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
 - **Reading past the end of an external block is `IllegalStateException`** naming the bytes
   asked for and left, and a stop codec whose block ends before its stop byte is a `CRAMException`
   naming it, where 4.2.0 returned what it had.
-- **Two CRAM fixes from htsjdk 6.0.0 that move no byte 5.0.0 writes** (`docs/htsjdk-upstream.md`):
-  a slice whose QS series is HUFFMAN is read (#1854), where 5.0.0 refused the slice; and a slice
-  whose placed reads are all unmapped spans their starts (#1855), where 5.0.0 threw on the
-  reference lookup and the port wrote a negative span.
+- **CRAM refuses what htsjdk 5.0.0 refuses again**: a slice whose QS series is HUFFMAN is refused
+  (`Encoding not found: value type=BYTE_ARRAY, encoding id=HUFFMAN`), and a slice of placed reads
+  that are all unmapped and start past 1 is refused with 5.0.0's `IllegalArgumentException`
+  (`99 > 0`), where #290 had taken 6.0.0's #1854 and #1855. Before #290 the port wrote that
+  slice with a negative span, which was 5.0.0's neither.
 
 - **A read past 2^29 on a long reference is refused as 5.0.0 refuses it, not a panic.** Indexing
   it overran the 32770-window linear index. `BamWriter::write` now returns `WriteError::Index`
