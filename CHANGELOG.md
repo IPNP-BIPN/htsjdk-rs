@@ -30,17 +30,14 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
   that hands anything unusual to zlib. Both of a parallel writer's block buffers are reused, a
   worker is woken per four blocks rather than per block, and a block is one `write` rather than four.
   Level 1 now beats zlib on incompressible data too.
-- **BCF reading: a missing value inside a vector stays missing in its place** (htsjdk 6.0.0
-  #1827), a deliberate divergence from htsjdk 5.0.0 / GATK 4.7.0.0, which lose data there. 5.0.0
-  dropped it, so `AC=1,.,3` read as `[1, 3]` and the 3 moved onto the second allele, and cut AD/PL
-  at it, so AD `5,.,7` read as `[5]`; AD/PL with a missing value among the values is now absent, as
-  the VCF reader makes it. BCF 2.1 only: trailing MISSING is still padding, and END_OF_VECTOR is not
-  recognised, since 5.0.0 writes -127 as the INT8 byte 6.0.0 reads as it.
 - **BCF writing is htsjdk 5.0.0's again** (Picard 3.5.0 and GATK 4.7.0.0 both run 5.0.0): a missing
   value inside a Float or String INFO list, or an Integer or Float FORMAT list, is skipped and the
   values after it shift (`XF=0.5,.,0.25` is written `0.5,0.25`), and an Integer INFO list holding
   one throws `NullPointerException`. #295 had taken 6.0.0's #1828, which writes it in place, so
   the port's BCF differed from Picard's on those records. Oracle-backed by five new `bcf2` cases.
+  Reading is 5.0.0's again too: a MISSING inside a vector is dropped (`XI=11,.,13` reads
+  `XI=11,13`) and AD/PL are cut at it (AD `21,.,23` reads `21`), where #295 had kept it in place
+  (6.0.0's #1827). The `interior-missing` golden row is compared again.
 - **A BAM record holds 15% less**: a tag block the list would write back is kept as read and freed
   when the list is made, and a pass-through writes the block. The new `Tags::find` and `Tags::decoded`
   answer without leaving a list behind, and `Tags::compact` trades a list for its block, which the SAM
