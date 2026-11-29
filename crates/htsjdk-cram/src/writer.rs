@@ -19,14 +19,15 @@
 //! * A tag's external block, once created, stays in every later container's slices, empty: the
 //!   encoding map that holds the tag compressors lives as long as the writer.
 //! * `MD` and `NM` are dropped from a mapped record when they equal what a reader would regenerate,
-//!   and kept verbatim when they do not; with no bases or no cigar they are dropped unchecked.
+//!   and kept verbatim when they do not; with no cigar they are dropped unchecked. With no bases
+//!   they are kept, as htsjdk 6.0.0 keeps them (#1837): 5.0.0 dropped them unchecked.
 
 use crate::block::{CompressionMethod, ContentType};
 use crate::compression_header::{crc32, raw_block, raw_block_with_id, CompressionHeader};
 use crate::encoding_factory::{create_encoding, DataSeriesType as FactoryType, Encoding};
 use crate::encoding_map::{DataSeries, EncodingDescriptor, EncodingId, EncodingMap};
 use crate::external_codecs::SliceWriteStreams;
-use crate::negotiation::{self, trial_choice};
+use crate::negotiation;
 use crate::preservation_map::PreservationMap;
 use crate::read_features::{alignment_end, create_read_features, Qualities, ReadFeature, NO_CODE};
 use crate::reader::{CramError, ReferenceSource};
@@ -40,6 +41,7 @@ use htsjdk_bam::header::SamHeader;
 use htsjdk_bam::record::BamRecord;
 use htsjdk_bam::tag::TagValue;
 use md5::{Digest, Md5};
+use std::borrow::Borrow;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -132,9 +134,11 @@ fn descriptor(name: &str, content_id: i32) -> EncodingDescriptor {
     }
 }
 
-/// `TrialCompressor` over GZIP and rANS order 0, one per tag for the life of the writer.
+/// `TrialCompressor` over GZIP and rANS order 0, one per tag for the life of the writer, with
+/// BZIP2 as a third candidate for SA and XA (`getTagTrialCompressor`).
 struct TrialCompressor {
-    sizes: [i64; 2],
+    sizes: [i64; 3],
+    candidates: usize,
     winner: Option<usize>,
     trials_remaining: i32,
     until_retrial: i32,
@@ -144,37 +148,67 @@ impl TrialCompressor {
     const TRIALS: i32 = 3;
     const SPAN: i32 = 70;
 
-    fn new() -> Self {
+    /// The trial for tag `key`: `getTagTrialCompressor` adds BZIP2 for SA and XA, whose
+    /// repeated contig names and CIGARs its BWT compresses well.
+    fn for_tag(key: i32) -> Self {
+        let name = [(key >> 16) as u8, (key >> 8) as u8];
         Self {
-            sizes: [0; 2],
+            sizes: [0; 3],
+            candidates: if name == *b"SA" || name == *b"XA" {
+                3
+            } else {
+                2
+            },
             winner: None,
             trials_remaining: Self::TRIALS,
             until_retrial: 0,
         }
     }
 
-    fn candidate(index: usize, data: &[u8]) -> (Vec<u8>, CompressionMethod) {
-        if index == 0 {
-            (
-                crate::gzip::compress(data, GZIP_LEVEL),
+    fn candidate(
+        index: usize,
+        data: &[u8],
+        gzip: crate::gzip::Deflater,
+    ) -> (Vec<u8>, CompressionMethod) {
+        match index {
+            0 => (
+                crate::gzip::compress_with(data, GZIP_LEVEL, gzip),
                 CompressionMethod::Gzip,
-            )
-        } else {
-            (
+            ),
+            1 => (
                 crate::rans_nx16::compress(data, 0),
                 CompressionMethod::RansNx16,
-            )
+            ),
+            _ => (
+                crate::commons_bzip2::compress(data),
+                CompressionMethod::Bzip2,
+            ),
         }
     }
 
-    fn compress(&mut self, data: &[u8]) -> (Vec<u8>, CompressionMethod) {
+    /// The first index whose value is smallest, as htsjdk's strict `<` scans pick.
+    fn first_smallest(values: impl Iterator<Item = i64>) -> usize {
+        let mut best = (0, i64::MAX);
+        for (index, value) in values.enumerate() {
+            if value < best.1 {
+                best = (index, value);
+            }
+        }
+        best.0
+    }
+
+    fn compress(
+        &mut self,
+        data: &[u8],
+        gzip: crate::gzip::Deflater,
+    ) -> (Vec<u8>, CompressionMethod) {
         if data.is_empty() {
-            return Self::candidate(self.winner.unwrap_or(0), data);
+            return Self::candidate(self.winner.unwrap_or(0), data, gzip);
         }
         if let Some(winner) = self.winner {
             if self.until_retrial > 0 {
                 self.until_retrial -= 1;
-                return Self::candidate(winner, data);
+                return Self::candidate(winner, data, gzip);
             }
             self.trials_remaining = Self::TRIALS;
             self.winner = None;
@@ -182,18 +216,20 @@ impl TrialCompressor {
                 *size /= 2;
             }
         }
-        let results = [Self::candidate(0, data), Self::candidate(1, data)];
+        let results: Vec<_> = (0..self.candidates)
+            .map(|index| Self::candidate(index, data, gzip))
+            .collect();
         for (size, result) in self.sizes.iter_mut().zip(&results) {
             *size += result.0.len() as i64;
         }
         self.trials_remaining -= 1;
         if self.trials_remaining == 0 {
-            let winner = trial_choice(self.sizes[0], self.sizes[1]) as usize;
+            let winner = Self::first_smallest(self.sizes[..self.candidates].iter().copied());
             self.winner = Some(winner);
             self.until_retrial = Self::SPAN;
             return results[winner].clone();
         }
-        results[trial_choice(results[0].0.len(), results[1].0.len()) as usize].clone()
+        results[Self::first_smallest(results.iter().map(|r| r.0.len() as i64))].clone()
     }
 }
 
@@ -432,6 +468,11 @@ fn to_bam_read_bases(bases: &[u8]) -> Vec<u8> {
         .collect()
 }
 
+/// A char as `ISO_8859_1` encodes it: itself up to 0xFF, `?` past it.
+fn latin1(c: char) -> u8 {
+    u8::try_from(c).unwrap_or(b'?')
+}
+
 /// `ReadTag.getIntegerType`.
 fn integer_type(value: i64) -> Result<u8, CramError> {
     const MAX_INT: i64 = i32::MAX as i64;
@@ -467,10 +508,8 @@ fn integer_type(value: i64) -> Result<u8, CramError> {
 fn tag_of(name: [u8; 2], value: &TagValue) -> Result<Tag, CramError> {
     let (kind, bytes, size): (u8, Vec<u8>, usize) = match value {
         TagValue::Str(s) => {
-            let mut bytes: Vec<u8> = s
-                .chars()
-                .map(|c| if c.is_ascii() { c as u8 } else { b'?' })
-                .collect();
+            // One byte per char, as BAM stores it: htsjdk 6.0.0 (#1840); 5.0.0 wrote 0x80-0xFF as `?`.
+            let mut bytes: Vec<u8> = s.chars().map(latin1).collect();
             let size = s.encode_utf16().count() + 1;
             bytes.push(0);
             (b'Z', bytes, size)
@@ -487,22 +526,23 @@ fn tag_of(name: [u8; 2], value: &TagValue) -> Result<Tag, CramError> {
             let size = bytes.len();
             (kind, bytes, size)
         }
-        TagValue::ByteArray { values, .. } => {
-            let mut bytes = vec![b'c'];
+        // An unsigned array keeps its element type: htsjdk 6.0.0 (#1843); 5.0.0 wrote it signed.
+        TagValue::ByteArray { values, unsigned } => {
+            let mut bytes = vec![if *unsigned { b'C' } else { b'c' }];
             bytes.extend_from_slice(&(values.len() as i32).to_le_bytes());
             bytes.extend(values.iter().map(|&v| v as u8));
             (b'B', bytes, 5 + values.len())
         }
-        TagValue::ShortArray { values, .. } => {
-            let mut bytes = vec![b's'];
+        TagValue::ShortArray { values, unsigned } => {
+            let mut bytes = vec![if *unsigned { b'S' } else { b's' }];
             bytes.extend_from_slice(&(values.len() as i32).to_le_bytes());
             for v in values {
                 bytes.extend_from_slice(&v.to_le_bytes());
             }
             (b'B', bytes, 5 + 2 * values.len())
         }
-        TagValue::IntArray { values, .. } => {
-            let mut bytes = vec![b'i'];
+        TagValue::IntArray { values, unsigned } => {
+            let mut bytes = vec![if *unsigned { b'I' } else { b'i' }];
             bytes.extend_from_slice(&(values.len() as i32).to_le_bytes());
             for v in values {
                 bytes.extend_from_slice(&v.to_le_bytes());
@@ -541,11 +581,13 @@ fn to_write_record(
             bam |= bit;
         }
     };
+    // BF holds every flag bit, an unpaired read's 0x2, 0x40 and 0x80 too, as htsjdk 6.0.0 and
+    // htslib write it (#1887); 5.0.0 dropped them.
     set(paired, 0x1);
-    set(paired && flags & 0x2 != 0, 0x2);
+    set(flags & 0x2 != 0, 0x2);
     set(unmapped, 0x4);
-    set(paired && flags & 0x40 != 0, 0x40);
-    set(paired && flags & 0x80 != 0, 0x80);
+    set(flags & 0x40 != 0, 0x40);
+    set(flags & 0x80 != 0, 0x80);
     set(flags & 0x10 != 0, 0x10);
     set(flags & 0x100 != 0, 0x100);
     set(flags & 0x800 != 0, 0x800);
@@ -553,7 +595,14 @@ fn to_write_record(
     set(flags & 0x400 != 0, 0x400);
 
     let mut cram = CF_DETACHED;
-    let read_length = record.read_bases.len() as i32;
+    let bases_unknown = record.read_bases.is_empty();
+    // htsjdk 6.0.0 (#1837): a mapped SEQ "*" read is stored with its cigar's query length as RL,
+    // as htslib stores it, so its cigar can be rebuilt; 5.0.0 stored 0 and read back `0M`.
+    let read_length = if bases_unknown && !unmapped {
+        record.cigar.read_length() as i32
+    } else {
+        record.read_bases.len() as i32
+    };
     let read_bases = to_bam_read_bases(&record.read_bases);
 
     let (features, end) = if unmapped {
@@ -580,7 +629,7 @@ fn to_write_record(
     };
 
     let mut mate = 0;
-    let (mate_start, mate_reference) = if paired {
+    if paired {
         if flags & 0x8 != 0 {
             mate |= MF_MATE_UNMAPPED;
             bam |= 0x8;
@@ -589,15 +638,21 @@ fn to_write_record(
             mate |= MF_MATE_NEG_STRAND;
             bam |= 0x20;
         }
-        (record.mate_alignment_start, record.mate_reference_index)
     } else {
-        (0, -1)
-    };
-    if record.read_bases.is_empty() {
+        // An unpaired read's mate bits go in BF but not MF, whose mate-reverse bit htslib takes
+        // to mean the read is paired: htsjdk 6.0.0 (#1887).
+        bam |= flags & (0x8 | 0x20);
+    }
+    // Mate fields are stored for an unpaired read too, as htsjdk 6.0.0 and htslib store them.
+    let (mate_start, mate_reference) = (record.mate_alignment_start, record.mate_reference_index);
+    if bases_unknown {
         cram |= CF_UNKNOWN_BASES;
     }
     let mut qualities = record.base_qualities.clone();
-    if !qualities.is_empty() {
+    if bases_unknown {
+        // QUAL is `*` when SEQ is, and a reader reads RL scores for a record that keeps them.
+        qualities.clear();
+    } else if !qualities.is_empty() {
         cram |= CF_QS_PRESERVED_AS_ARRAY;
     } else if !features.is_empty() {
         qualities = vec![MISSING_QUALITY_SCORE; read_length.max(0) as usize];
@@ -617,9 +672,10 @@ fn to_write_record(
         _ => NO_READGROUP_ID,
     };
 
-    // NM and MD: dropped when they are what a reader would regenerate.
-    let mut strip_nm = !unmapped;
-    let mut strip_md = !unmapped;
+    // NM and MD: dropped when they are what a reader would regenerate. Without bases they can't
+    // be, so a SEQ "*" read keeps them, as in htsjdk 6.0.0 and htslib (#1837).
+    let mut strip_nm = !unmapped && !bases_unknown;
+    let mut strip_md = !unmapped && !bases_unknown;
     if let Some(reference) = reference {
         if !unmapped && !record.cigar.is_empty() && !record.read_bases.is_empty() {
             let (md, nm) = calculate_md_nm(
@@ -648,7 +704,12 @@ fn to_write_record(
     let mut tags = Vec::new();
     for (tag, value) in decoded.iter() {
         let name = tag.name();
-        if &name == b"RG" || (strip_nm && &name == b"NM") || (strip_md && &name == b"MD") {
+        // An RG naming no @RG line can't go in the RG series and is kept as an ordinary tag, as
+        // htsjdk 6.0.0 and htslib keep it (#1891); 5.0.0 dropped it.
+        if (&name == b"RG" && read_group != NO_READGROUP_ID)
+            || (strip_nm && &name == b"NM")
+            || (strip_md && &name == b"MD")
+        {
             continue;
         }
         tags.push(tag_of(name, value)?);
@@ -659,12 +720,13 @@ fn to_write_record(
         bam_flags: bam,
         cram_flags: cram,
         mate_flags: mate,
-        read_name: record.read_name.as_bytes().to_vec(),
+        // One byte per char, as BAM stores it: htsjdk 6.0.0 (#1840); 5.0.0 wrote UTF-8.
+        read_name: record.read_name.chars().map(latin1).collect(),
         reference_index: record.reference_index,
         alignment_start: record.alignment_start,
         alignment_end: end,
         read_length,
-        read_bases: if record.read_bases.is_empty() {
+        read_bases: if bases_unknown {
             Vec::new()
         } else {
             read_bases
@@ -734,6 +796,30 @@ fn link_mates(records: &mut [WriteRecord]) {
 /// A slice's bytes, its reference context, start and span, and its block count.
 type SliceBytes = (Vec<u8>, (i32, i32, i32), i32);
 
+/// What a `CRAMEncodingStrategy` and the deflater factory leave to the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WriterOptions {
+    /// The file definition's minor version: 1 for CRAM 3.1, 0 for `setCramVersion(CRAM_v3)`,
+    /// which keeps NORMAL's codecs and changes that byte alone.
+    pub minor_version: u8,
+    /// Which deflater the GZIP blocks get from `new DeflaterFactory()`.
+    pub gzip: crate::gzip::Deflater,
+    /// The SAM header block's level: `Block.createGZIPFileHeaderBlock` takes a
+    /// `new GZIPExternalCompressor()`, which is at `Defaults.COMPRESSION_LEVEL` rather than the
+    /// profile's, and GATK sets that property to 2.
+    pub header_gzip_level: i32,
+}
+
+impl Default for WriterOptions {
+    fn default() -> Self {
+        Self {
+            minor_version: MINOR,
+            gzip: crate::gzip::Deflater::Libdeflate,
+            header_gzip_level: GZIP_LEVEL,
+        }
+    }
+}
+
 /// The writer's state across containers.
 pub struct CramWriter<'a> {
     header: SamHeader,
@@ -745,8 +831,33 @@ pub struct CramWriter<'a> {
     trials: HashMap<i32, TrialCompressor>,
     global_record_counter: i64,
     out: Vec<u8>,
+    /// The bytes [`Self::take_output`] has handed over, before `out`.
+    taken: i64,
+    /// What [`Self::write`] has been given and no container has taken yet.
+    staged: Stage<BamRecord>,
     /// `CRAMBAIIndexer`, when the output is to be indexed.
     index: Option<crate::bai::CramBaiIndexer>,
+    options: WriterOptions,
+}
+
+/// `CRAMContainerStreamWriter`'s records not yet in a container: the slice being filled and the
+/// slices staged for the next container.
+struct Stage<R> {
+    current: i32,
+    pending: Vec<R>,
+    bases: i64,
+    slices: Vec<Vec<R>>,
+}
+
+impl<R> Stage<R> {
+    fn new() -> Self {
+        Self {
+            current: UNINITIALIZED_REFERENCE_ID,
+            pending: Vec::new(),
+            bases: 0,
+            slices: Vec::new(),
+        }
+    }
 }
 
 impl<'a> CramWriter<'a> {
@@ -755,11 +866,21 @@ impl<'a> CramWriter<'a> {
     /// `id` is what `SAMFileWriterFactory` passes, the output's `file:` URI, truncated to twenty
     /// bytes in the file definition.
     pub fn new(header: &SamHeader, id: &str, reference: &'a mut dyn ReferenceSource) -> Self {
+        Self::with_options(header, id, reference, WriterOptions::default())
+    }
+
+    /// [`Self::new`] under `options`.
+    pub fn with_options(
+        header: &SamHeader,
+        id: &str,
+        reference: &'a mut dyn ReferenceSource,
+        options: WriterOptions,
+    ) -> Self {
         let header = stamp_sort_order(header);
         let mut out = Vec::new();
         out.extend_from_slice(b"CRAM");
         out.push(MAJOR);
-        out.push(MINOR);
+        out.push(options.minor_version);
         let mut id_bytes = [0u8; 20];
         let bytes = id.as_bytes();
         let take = bytes.len().min(20);
@@ -770,7 +891,8 @@ impl<'a> CramWriter<'a> {
         let text = header.encode_replacing_version();
         let mut content = (text.len() as i32).to_le_bytes().to_vec();
         content.extend_from_slice(text.as_bytes());
-        let compressed = crate::gzip::compress(&content, GZIP_LEVEL);
+        let compressed =
+            crate::gzip::compress_with(&content, options.header_gzip_level, options.gzip);
         let block = block_bytes(
             CompressionMethod::Gzip,
             ContentType::FileHeader,
@@ -810,7 +932,10 @@ impl<'a> CramWriter<'a> {
             trials: HashMap::new(),
             global_record_counter: 0,
             out,
+            taken: 0,
+            staged: Stage::new(),
             index: None,
+            options,
         }
     }
 
@@ -831,40 +956,84 @@ impl<'a> CramWriter<'a> {
         mut self,
         records: &[BamRecord],
     ) -> Result<(Vec<u8>, Option<Vec<u8>>), CramError> {
-        let mut current = UNINITIALIZED_REFERENCE_ID;
-        let mut pending: Vec<&BamRecord> = Vec::new();
-        let mut bases: i64 = 0;
-        let mut slices: Vec<Vec<&BamRecord>> = Vec::new();
+        let mut stage = Stage::new();
         for record in records {
-            let next = record.reference_index;
-            let updated =
-                self.updated_reference_context(current, next, pending.len(), bases, slices.len())?;
-            if updated == UNINITIALIZED_REFERENCE_ID {
-                slices.push(std::mem::take(&mut pending));
-                bases = 0;
-                if slices.len() >= SLICES_PER_CONTAINER
-                    || current == MULTIPLE_REFERENCE_ID
-                    || current != next
-                {
-                    let staged = std::mem::take(&mut slices);
-                    self.write_container(&staged)?;
-                }
-                current = next;
-            } else {
-                current = updated;
-            }
-            pending.push(record);
-            bases += record.read_bases.len() as i64;
+            self.stage(&mut stage, record)?;
         }
-        if !pending.is_empty() {
-            slices.push(pending);
-        }
-        if !slices.is_empty() {
-            self.write_container(&slices)?;
-        }
+        self.flush(&mut stage)?;
+        self.finish()
+    }
+
+    /// `writeAlignment`: the record joins the slice being filled, and a container is written
+    /// once the slices staged before it are complete. The container's bytes wait in the output
+    /// until [`Self::take_output`].
+    pub fn write(&mut self, record: BamRecord) -> Result<(), CramError> {
+        let mut stage = std::mem::replace(&mut self.staged, Stage::new());
+        let staged = self.stage(&mut stage, record);
+        self.staged = stage;
+        staged
+    }
+
+    /// The bytes written since the last call: the file definition and header, then each
+    /// container as it is completed, for a caller that writes the file as it goes.
+    pub fn take_output(&mut self) -> Vec<u8> {
+        self.taken += self.out.len() as i64;
+        std::mem::take(&mut self.out)
+    }
+
+    /// `finish(true)`: what [`Self::write`] staged, then the EOF container. Returns the bytes
+    /// [`Self::take_output`] has not handed over, and the BAI index when one was asked for.
+    pub fn finish(mut self) -> Result<(Vec<u8>, Option<Vec<u8>>), CramError> {
+        let mut stage = std::mem::replace(&mut self.staged, Stage::new());
+        self.flush(&mut stage)?;
         self.out.extend_from_slice(&EOF_V3);
         let index = self.index.map(crate::bai::CramBaiIndexer::finish);
         Ok((self.out, index))
+    }
+
+    /// The loop body of `writeAlignment`, over records owned or borrowed.
+    fn stage<R: Borrow<BamRecord>>(
+        &mut self,
+        stage: &mut Stage<R>,
+        record: R,
+    ) -> Result<(), CramError> {
+        let next = record.borrow().reference_index;
+        let updated = self.updated_reference_context(
+            stage.current,
+            next,
+            stage.pending.len(),
+            stage.bases,
+            stage.slices.len(),
+        )?;
+        if updated == UNINITIALIZED_REFERENCE_ID {
+            stage.slices.push(std::mem::take(&mut stage.pending));
+            stage.bases = 0;
+            if stage.slices.len() >= SLICES_PER_CONTAINER
+                || stage.current == MULTIPLE_REFERENCE_ID
+                || stage.current != next
+            {
+                let staged = std::mem::take(&mut stage.slices);
+                self.write_container(&staged)?;
+            }
+            stage.current = next;
+        } else {
+            stage.current = updated;
+        }
+        stage.bases += record.borrow().read_bases.len() as i64;
+        stage.pending.push(record);
+        Ok(())
+    }
+
+    /// The records still staged, as `finish` writes them: the last slice, then its container.
+    fn flush<R: Borrow<BamRecord>>(&mut self, stage: &mut Stage<R>) -> Result<(), CramError> {
+        if !stage.pending.is_empty() {
+            stage.slices.push(std::mem::take(&mut stage.pending));
+        }
+        if !stage.slices.is_empty() {
+            let staged = std::mem::take(&mut stage.slices);
+            self.write_container(&staged)?;
+        }
+        Ok(())
     }
 
     /// `SliceFactory.getUpdatedReferenceContext`.
@@ -937,12 +1106,16 @@ impl<'a> CramWriter<'a> {
     }
 
     /// `ContainerFactory.makeContainer` and `Container.write`.
-    fn write_container(&mut self, staged: &[Vec<&BamRecord>]) -> Result<(), CramError> {
+    fn write_container<R: Borrow<BamRecord>>(
+        &mut self,
+        staged: &[Vec<R>],
+    ) -> Result<(), CramError> {
         // `SliceFactory.convertToCRAMRecords`, every slice counting from zero.
         let mut slices: Vec<Vec<WriteRecord>> = Vec::with_capacity(staged.len());
         for slice in staged {
             let mut converted = Vec::with_capacity(slice.len());
             for record in slice {
+                let record: &BamRecord = record.borrow();
                 let reference = if record.reference_index != -1 {
                     Some(
                         self.reference
@@ -971,17 +1144,11 @@ impl<'a> CramWriter<'a> {
             }
         }
         for &key in &discovered {
-            if (key & 0xFFFF00) == ((b'S' as i32) << 16 | (b'A' as i32) << 8)
-                || (key & 0xFFFF00) == ((b'X' as i32) << 16 | (b'A' as i32) << 8)
-            {
-                return Err(CramError::Other {
-                    class: "java.lang.UnsupportedOperationException",
-                    message: "an SA or XA tag in a CRAM output is compressed with bzip2, which is not ported".into(),
-                });
-            }
             tag_encodings.put(key, tag_encoding(key, slices.iter().flatten()));
             self.tag_ids.insert(key);
-            self.trials.entry(key).or_insert_with(TrialCompressor::new);
+            self.trials
+                .entry(key)
+                .or_insert_with(|| TrialCompressor::for_tag(key));
         }
         let mut frequencies = vec![[0i64; SYMBOL_SPACE_SIZE]; SYMBOL_SPACE_SIZE];
         for record in slices.iter().flatten() {
@@ -1039,7 +1206,7 @@ impl<'a> CramWriter<'a> {
             tag_encodings,
         };
 
-        let container_offset = self.out.len() as i64;
+        let container_offset = self.taken + self.out.len() as i64;
         let mut entries = Vec::new();
         let mut body = compression.write_block(MAJOR);
         let mut landmarks = Vec::new();
@@ -1231,7 +1398,7 @@ impl<'a> CramWriter<'a> {
         if let Some(&(_, _, _, compressor)) = WRITTEN.iter().find(|w| w.2 == id) {
             return Ok(match compressor {
                 Compressor::Gzip => (
-                    crate::gzip::compress(content, GZIP_LEVEL),
+                    crate::gzip::compress_with(content, GZIP_LEVEL, self.options.gzip),
                     CompressionMethod::Gzip,
                 ),
                 Compressor::Rans0 => (
@@ -1278,8 +1445,11 @@ impl<'a> CramWriter<'a> {
                 ),
             });
         }
-        let trial = self.trials.entry(id).or_insert_with(TrialCompressor::new);
-        Ok(trial.compress(content))
+        let trial = self
+            .trials
+            .entry(id)
+            .or_insert_with(|| TrialCompressor::for_tag(id));
+        Ok(trial.compress(content, self.options.gzip))
     }
 }
 
@@ -1725,6 +1895,23 @@ pub fn write_cram_indexed(
         .with_index()
         .write_all_indexed(records)?;
     Ok((cram, index.expect("an indexing writer returns its index")))
+}
+
+/// A whole file under `options`, with its BAI index when `index` is set.
+pub fn write_cram_with(
+    header: &SamHeader,
+    records: &[BamRecord],
+    id: &str,
+    reference: &mut dyn ReferenceSource,
+    options: WriterOptions,
+    index: bool,
+) -> Result<(Vec<u8>, Option<Vec<u8>>), CramError> {
+    let writer = CramWriter::with_options(header, id, reference, options);
+    if index {
+        writer.with_index().write_all_indexed(records)
+    } else {
+        writer.write_all_indexed(records)
+    }
 }
 
 /// A whole file: [`CramWriter::new`] then [`CramWriter::write_all`].
