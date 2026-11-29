@@ -37,12 +37,17 @@ public class VcfOpsBench {
    */
   static <T> T time(String name, File input, Op<T> op) throws Exception {
     T out = op.run(input == null ? null : read(input));
+    Usage usage = new Usage();
     for (int r = 0; r < reps; r++) {
       List<VariantContext> records = input == null ? null : read(input);
+      double began = Usage.begin();
       long t0 = System.nanoTime();
       op.run(records);
-      System.out.printf(Locale.ROOT, "java_%s_run%d_secs=%.6f%n", name, r, (System.nanoTime() - t0) / 1e9);
+      long t1 = System.nanoTime();
+      usage.end(began);
+      System.out.printf(Locale.ROOT, "java_%s_run%d_secs=%.6f%n", name, r, (t1 - t0) / 1e9);
     }
+    usage.print(name, reps);
     return out;
   }
 

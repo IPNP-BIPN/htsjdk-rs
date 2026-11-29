@@ -18,6 +18,10 @@
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+// CPU and peak RSS per op, shared by every bench binary.
+#[path = "../../../../tools/benchmark/bench_usage.rs"]
+mod bench_usage;
+
 use std::fmt::Write as _;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -58,14 +62,18 @@ impl Bench {
     /// One untimed run, whose answer is returned for the check, then `reps` timed ones.
     fn time<T>(&self, name: &str, mut f: impl FnMut() -> T) -> T {
         let out = f();
+        let mut usage = bench_usage::Usage::default();
         for run in 0..self.reps {
+            let began = bench_usage::Usage::begin();
             let start = Instant::now();
             let answer = std::hint::black_box(f());
             let seconds = start.elapsed().as_secs_f64();
+            usage.end(began);
             // The answer is freed after the clock stops, as the JVM's collector frees htsjdk's later.
             drop(answer);
             println!("rust_{name}_run{run}_secs={:.6}", seconds);
         }
+        usage.print(name, self.reps);
         out
     }
 
@@ -197,6 +205,47 @@ fn indexes(b: &Bench) {
         let bai = build_bam_index(&std::fs::read(&sorted).expect("reads")).expect("indexes");
         std::fs::write(&out, bai).expect("writes");
     });
+
+    // A query's index half, `CachingBAMFileIndex.getSpanOverlapping`: read the `.bai`, then the
+    // coalesced chunk list of each interval. The port has no record-level query to time beside it.
+    let mut rng = Lcg(4242);
+    let queries: Vec<(i32, i32)> = (0..200_000)
+        .map(|_| {
+            let start = 1 + rng.below(100_000) as i32;
+            (start, start + rng.below(5_000) as i32)
+        })
+        .collect();
+    let mut text = String::new();
+    for (s, e) in &queries {
+        writeln!(text, "{s}\t{e}").unwrap();
+    }
+    std::fs::write(b.dir.join("bai_queries.txt"), text).expect("writes");
+    b.op("bai_query", 0, queries.len(), "decoded", ".txt");
+    let spans = b.time("bai_query", || {
+        let index =
+            htsjdk_bam::index::read_bai(&std::fs::read(&out).expect("reads")).expect("a bai");
+        let reference = &index.references[0];
+        queries
+            .iter()
+            .map(|&(s, e)| {
+                htsjdk_bam::query::chunks_overlapping(
+                    &reference.bins,
+                    &reference.linear_index,
+                    s,
+                    e,
+                )
+                .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+    });
+    let mut text = String::new();
+    for chunks in spans {
+        for c in chunks {
+            write!(text, "{}-{};", c.start, c.end).unwrap();
+        }
+        text.push('\n');
+    }
+    std::fs::write(b.path("bai_query", ".txt"), text).expect("writes");
 
     // The writer alone, over a synthetic offset sequence `BamOpsBench` reproduces: the port has no
     // BAM walker that hands out virtual offsets, so the file-level `SBIIndexer` is not comparable.

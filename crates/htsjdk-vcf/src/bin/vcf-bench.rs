@@ -22,6 +22,10 @@
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+// CPU and peak RSS per op, shared by every bench binary.
+#[path = "../../../../tools/benchmark/bench_usage.rs"]
+mod bench_usage;
+
 use std::path::{Path, PathBuf};
 
 use htsjdk_vcf::reader::{read_vcf_with, GenotypeParsing, VcfFile};
@@ -110,14 +114,18 @@ fn main() {
     // `lazy` is what htsjdk's reader leaves behind, and the port's too; `decoded` reaches one
     // genotype per record, which is `LazyGenotypesContext.decode()` in the reference.
     for (mode, decode) in [("lazy", false), ("decoded", true)] {
+        let mut usage = bench_usage::Usage::default();
         for run in 0..reps {
+            let began = bench_usage::Usage::begin();
             let start = std::time::Instant::now();
             let answer = std::hint::black_box(read(&corpus, decode));
             let seconds = start.elapsed().as_secs_f64();
+            usage.end(began);
             // The answer is freed after the clock stops, as the JVM's collector frees htsjdk's later.
             drop(answer);
             println!("rust_vcf_read_{mode}_run{run}_secs={:.6}", seconds);
         }
+        usage.print(&format!("vcf_read_{mode}"), reps);
     }
 
     for (mode, decode) in [("copy", false), ("touched", true)] {
@@ -126,18 +134,20 @@ fn main() {
             break;
         }
         let out = dir.join(format!("port_{mode}.vcf"));
+        let mut usage = bench_usage::Usage::default();
         for run in 0..reps {
             // A fresh read each run, untimed: decoding is what makes the encoder leave the verbatim
             // branch, so a write must not see records an earlier one touched.
             let file = read(&corpus, decode);
+            let began = bench_usage::Usage::begin();
             let start = std::time::Instant::now();
             let written = write_vcf(&file.header, &file.records).expect("encodes");
             std::fs::write(&out, written).expect("writes");
-            println!(
-                "rust_vcf_write_{mode}_run{run}_secs={:.6}",
-                start.elapsed().as_secs_f64()
-            );
+            let seconds = start.elapsed().as_secs_f64();
+            usage.end(began);
+            println!("rust_vcf_write_{mode}_run{run}_secs={seconds:.6}");
         }
+        usage.print(&format!("vcf_write_{mode}"), reps);
     }
 }
 

@@ -38,7 +38,7 @@ docker run --rm --platform linux/amd64 -v "$PWD":/src -v "$OUT":/out -w /src rus
 echo "== htsjdk, in the pinned container"
 docker run --rm --platform linux/amd64 \
   -v "$PWD/tools/benchmark":/harness:ro -w /work htsjdk-rs-oracle:5.0.0 \
-  "cp /harness/BgzfBench.java . && javac -cp \$ORACLE_CP -d . BgzfBench.java \
+  "cp /harness/BgzfBench.java /harness/Usage.java . && javac -cp \$ORACLE_CP -d . BgzfBench.java Usage.java \
    && java -cp .:\$ORACLE_CP BgzfBench $MB $REPS" | tee "$OUT/java.txt"
 
 echo "== the port, in the same container"
@@ -66,7 +66,7 @@ docker run --rm --platform linux/amd64 -v "$OUT":/out -w /out htsjdk-rs-oracle:5
 echo "== htsjdk's BAM and VCF codecs, on the same files"
 docker run --rm --platform linux/amd64 -v "$PWD/tools/benchmark":/harness:ro -v "$OUT":/out \
   -w /work htsjdk-rs-oracle:5.0.0 \
-  "cp /harness/CodecBench.java . && javac -cp \$ORACLE_CP -d . CodecBench.java \
+  "cp /harness/CodecBench.java /harness/Usage.java . && javac -cp \$ORACLE_CP -d . CodecBench.java Usage.java \
    && java -cp .:\$ORACLE_CP CodecBench /out $REPS" | tee "$OUT/java-codec.txt"
 
 # Everything else, on the files the two programs above left behind (corpus.bam, corpus.vcf) and on
@@ -82,8 +82,8 @@ docker run --rm --platform linux/amd64 -v "$OUT":/out -w /out htsjdk-rs-oracle:5
 echo "== the other operations, htsjdk"
 docker run --rm --platform linux/amd64 -v "$PWD/tools/benchmark":/harness:ro -v "$OUT":/out \
   -w /work htsjdk-rs-oracle:5.0.0 \
-  "cp /harness/*OpsBench.java /harness/CramBench.java /harness/MetricsBench.java . \
-   && javac -cp \$ORACLE_CP -d . *OpsBench.java CramBench.java MetricsBench.java \
+  "cp /harness/*OpsBench.java /harness/CramBench.java /harness/MetricsBench.java /harness/Usage.java . \
+   && javac -cp \$ORACLE_CP -d . *OpsBench.java CramBench.java MetricsBench.java Usage.java \
    && for c in BamOpsBench VcfOpsBench MetricsBench; do \
         java -cp .:\$ORACLE_CP \$c /out $REPS || exit 1; done \
    && java -Dsamjdk.use_libdeflate=true -cp .:\$ORACLE_CP CramBench /out $REPS" \

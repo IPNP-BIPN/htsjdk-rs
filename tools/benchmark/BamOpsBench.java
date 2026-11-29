@@ -1,4 +1,8 @@
+import htsjdk.samtools.BAMFileSpan;
 import htsjdk.samtools.BAMIndexer;
+import htsjdk.samtools.BrowseableBAMIndex;
+import htsjdk.samtools.SamInputResource;
+import htsjdk.samtools.Chunk;
 import htsjdk.samtools.BamFileIoUtils;
 import htsjdk.samtools.SAMFileHeader;
 import htsjdk.samtools.SAMFileWriter;
@@ -50,11 +54,16 @@ public class BamOpsBench {
   /** One untimed run, whose answer is the check and the JIT's warm-up, then `reps` timed ones. */
   static <T> T time(String name, Callable<T> op) throws Exception {
     T out = op.call();
+    Usage usage = new Usage();
     for (int r = 0; r < reps; r++) {
+      double began = Usage.begin();
       long t0 = System.nanoTime();
       op.call();
-      System.out.printf(Locale.ROOT, "java_%s_run%d_secs=%.6f%n", name, r, (System.nanoTime() - t0) / 1e9);
+      long t1 = System.nanoTime();
+      usage.end(began);
+      System.out.printf(Locale.ROOT, "java_%s_run%d_secs=%.6f%n", name, r, (t1 - t0) / 1e9);
     }
+    usage.print(name, reps);
     return out;
   }
 
@@ -150,6 +159,31 @@ public class BamOpsBench {
       }
       return null;
     });
+
+    File bai = port("bai_build", ".bai");
+    List<String[]> queries = lines(new File(dir, "bai_queries.txt"));
+    List<List<Chunk>> spans = time("bai_query", () -> {
+      List<List<Chunk>> out = new ArrayList<>();
+      try (SamReader r = SamReaderFactory.makeDefault()
+          .enable(SamReaderFactory.Option.CACHE_FILE_BASED_INDEXES)
+          .open(SamInputResource.of(sorted).index(bai))) {
+        BrowseableBAMIndex index = r.indexing().getBrowseableIndex();
+        for (String[] q : queries) {
+          BAMFileSpan span =
+              index.getSpanOverlapping(0, Integer.parseInt(q[0]), Integer.parseInt(q[1]));
+          out.add(span == null ? List.of() : span.getChunks());
+        }
+      }
+      return out;
+    });
+    StringBuilder text = new StringBuilder();
+    for (List<Chunk> chunks : spans) {
+      for (Chunk c : chunks) {
+        text.append(c.getChunkStart()).append('-').append(c.getChunkEnd()).append(';');
+      }
+      text.append('\n');
+    }
+    write(java("bai_query", ".txt"), text.toString());
 
     long count = 10_000_000L;
     time("sbi_write", () -> {
