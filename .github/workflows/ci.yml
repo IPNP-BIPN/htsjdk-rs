@@ -270,16 +270,16 @@ jobs:
             suites: "cram-slice-blocks cram-record-read cram-record-write cram-crai cram-negotiation"
           - group: oracle-backed
             index: "16/18"
-            slug: "cram-file-read-cram-container-cram-block-cram-rans-cram-rans-order1"
-            suites: "cram-file-read cram-container cram-block cram-rans cram-rans-order1"
+            slug: "cram-file-read-cram-data-loss-cram-container-cram-block-cram-rans"
+            suites: "cram-file-read cram-data-loss cram-container cram-block cram-rans"
           - group: oracle-backed
             index: "17/18"
-            slug: "cram-preservation-map-cram-substitution-matrix-cram-encoding-map-cram-tag-encoding-map-cram-slice-header"
-            suites: "cram-preservation-map cram-substitution-matrix cram-encoding-map cram-tag-encoding-map cram-slice-header"
+            slug: "cram-rans-order1-cram-preservation-map-cram-substitution-matrix-cram-encoding-map-cram-tag-encoding-map"
+            suites: "cram-rans-order1 cram-preservation-map cram-substitution-matrix cram-encoding-map cram-tag-encoding-map"
           - group: oracle-backed
             index: "18/18"
-            slug: "cram-read-features-cram-record-cigar-cram-restore-bases-mersenne-twister"
-            suites: "cram-read-features cram-record-cigar cram-restore-bases mersenne-twister"
+            slug: "cram-slice-header-cram-read-features-cram-record-cigar-cram-restore-bases-mersenne-twister"
+            suites: "cram-slice-header cram-read-features cram-record-cigar cram-restore-bases mersenne-twister"
     steps:
       - uses: actions/checkout@v7
 

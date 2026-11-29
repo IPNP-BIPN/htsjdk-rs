@@ -677,6 +677,41 @@ X	10	.	C	CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 X	20	.	A	<DEL>	99	PASS	.	GT:AD	0/1:5,5	0/0:10,0	1/1:0,10
 """);
 
+        // A missing value inside a list: 5.0.0 skips it on write, shifting the values after it.
+        final String missingHeader = """
+##fileformat=VCFv4.2
+##INFO=<ID=XF,Number=.,Type=Float,Description="Floats">
+##INFO=<ID=XS,Number=.,Type=String,Description="Strings">
+##INFO=<ID=XI,Number=.,Type=Integer,Description="Ints">
+##INFO=<ID=AF,Number=A,Type=Float,Description="Allele frequency">
+##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
+##FORMAT=<ID=AD,Number=R,Type=Integer,Description="Allelic depths">
+##FORMAT=<ID=FI,Number=.,Type=Integer,Description="Ints">
+##FORMAT=<ID=FF,Number=.,Type=Float,Description="Floats">
+##FORMAT=<ID=FS,Number=.,Type=String,Description="Strings">
+##contig=<ID=1,length=1000000>
+#CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	s1	s2	s3
+""";
+        cases.put("missing-lists", missingHeader + """
+1	10	.	A	C,G	50	PASS	XF=0.5,.,0.25;XS=a,.,b;AF=0.5,.	GT:FI:FF:FS	0/1:5,.,300:0.5,.,0.25:x,.,z	0/0:.:.:.	1/1:.,.,7:.,1.5:.,y
+1	20	.	A	C	50	PASS	XF=.,.;XS=.,.	GT:FI:FF:FS	0/1:.,.:.,.,.:.,.	0/0:1,2:0.5:a	./.:.:.:.
+1	30	.	A	C	50	PASS	XF=.;XS=.	GT:FI:FF:FS	0/1:.:.:.	0/0:.:.:.	1/1:.:.:.
+1	40	.	A	C	50	PASS	XF=.,0.5;XS=.,b;XI=1,300	GT:FI:FF	0/1:.,1000:.,0.5	0/0:1000,.:0.5,.	1/1:.,.,.,70000:.
+1	50	.	A	C	50	PASS	XF=0.5,.	GT:FI	0/1:-130,.,5	0/0:.	1/1:1,.
+""");
+        cases.put("missing-intinfo-all", missingHeader + """
+1	10	.	A	C	50	PASS	XI=.,.	GT	0/1	0/0	1/1
+""");
+        cases.put("missing-intinfo-dot", missingHeader + """
+1	10	.	A	C	50	PASS	XI=.	GT	0/1	0/0	1/1
+""");
+        cases.put("missing-ad", missingHeader + """
+1	10	.	A	C,G	50	PASS	.	GT:AD	0/1:5,.,7	0/0:.,3,4	1/1:5,.
+""");
+        // Read back after its values are made MISSING in place (as bcftools writes them).
+        cases.put("interior", missingHeader + """
+1	10	.	A	C,G	50	PASS	XI=11,12,13	GT:AD:FI	0/1:21,22,23:31,32,33	0/0:.:.	1/1:.:.
+""");
         for (final Map.Entry<String, String> c : cases.entrySet()) {
             final String name = c.getKey();
             final byte[] text = c.getValue().getBytes(StandardCharsets.UTF_8);
@@ -702,12 +737,31 @@ X	20	.	A	<DEL>	99	PASS	.	GT:AD	0/1:5,5	0/0:10,0	1/1:0,10
         damaged("truncated-sizes", Arrays.copyOf(good, good.length - (good.length - headerEnd(good)) + 5));
         damaged("block-compressed", bgzf(good));
         damaged("empty-file", new byte[0]);
+        // 5.0.0 drops a MISSING inside a vector, and cuts an int[] (AD) at it.
+        byte[] interior = Files.readAllBytes(DIR.resolve("interior.bcf"));
+        for (final int v : new int[] {12, 22, 32}) {
+            interior = patch(interior, find(interior, new byte[] {0x31, (byte) (v - 1), (byte) v, (byte) (v + 1)}) + 2, (byte) 0x80);
+        }
+        damaged("interior-missing", interior);
     }
 
     /** The offset of the first record: the magic, the INT32 length, and the header text. */
     static int headerEnd(final byte[] bcf) {
         final int length = (bcf[5] & 0xff) | (bcf[6] & 0xff) << 8 | (bcf[7] & 0xff) << 16 | (bcf[8] & 0xff) << 24;
         return 9 + length;
+    }
+
+    static int find(final byte[] bytes, final byte[] what) {
+        outer:
+        for (int i = 0; i + what.length <= bytes.length; i++) {
+            for (int j = 0; j < what.length; j++) {
+                if (bytes[i + j] != what[j]) {
+                    continue outer;
+                }
+            }
+            return i;
+        }
+        throw new IllegalStateException("not found");
     }
 
     static byte[] patch(final byte[] bytes, final int at, final byte value) {

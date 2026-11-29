@@ -19,8 +19,7 @@
 //! * A tag's external block, once created, stays in every later container's slices, empty: the
 //!   encoding map that holds the tag compressors lives as long as the writer.
 //! * `MD` and `NM` are dropped from a mapped record when they equal what a reader would regenerate,
-//!   and kept verbatim when they do not; with no cigar they are dropped unchecked. With no bases
-//!   they are kept, as htsjdk 6.0.0 keeps them (#1837): 5.0.0 dropped them unchecked.
+//!   and kept verbatim when they do not; with no bases or no cigar they are dropped unchecked.
 
 use crate::block::{CompressionMethod, ContentType};
 use crate::compression_header::{crc32, raw_block, raw_block_with_id, CompressionHeader};
@@ -468,11 +467,6 @@ fn to_bam_read_bases(bases: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-/// A char as `ISO_8859_1` encodes it: itself up to 0xFF, `?` past it.
-fn latin1(c: char) -> u8 {
-    u8::try_from(c).unwrap_or(b'?')
-}
-
 /// `ReadTag.getIntegerType`.
 fn integer_type(value: i64) -> Result<u8, CramError> {
     const MAX_INT: i64 = i32::MAX as i64;
@@ -508,8 +502,10 @@ fn integer_type(value: i64) -> Result<u8, CramError> {
 fn tag_of(name: [u8; 2], value: &TagValue) -> Result<Tag, CramError> {
     let (kind, bytes, size): (u8, Vec<u8>, usize) = match value {
         TagValue::Str(s) => {
-            // One byte per char, as BAM stores it: htsjdk 6.0.0 (#1840); 5.0.0 wrote 0x80-0xFF as `?`.
-            let mut bytes: Vec<u8> = s.chars().map(latin1).collect();
+            let mut bytes: Vec<u8> = s
+                .chars()
+                .map(|c| if c.is_ascii() { c as u8 } else { b'?' })
+                .collect();
             let size = s.encode_utf16().count() + 1;
             bytes.push(0);
             (b'Z', bytes, size)
@@ -526,23 +522,22 @@ fn tag_of(name: [u8; 2], value: &TagValue) -> Result<Tag, CramError> {
             let size = bytes.len();
             (kind, bytes, size)
         }
-        // An unsigned array keeps its element type: htsjdk 6.0.0 (#1843); 5.0.0 wrote it signed.
-        TagValue::ByteArray { values, unsigned } => {
-            let mut bytes = vec![if *unsigned { b'C' } else { b'c' }];
+        TagValue::ByteArray { values, .. } => {
+            let mut bytes = vec![b'c'];
             bytes.extend_from_slice(&(values.len() as i32).to_le_bytes());
             bytes.extend(values.iter().map(|&v| v as u8));
             (b'B', bytes, 5 + values.len())
         }
-        TagValue::ShortArray { values, unsigned } => {
-            let mut bytes = vec![if *unsigned { b'S' } else { b's' }];
+        TagValue::ShortArray { values, .. } => {
+            let mut bytes = vec![b's'];
             bytes.extend_from_slice(&(values.len() as i32).to_le_bytes());
             for v in values {
                 bytes.extend_from_slice(&v.to_le_bytes());
             }
             (b'B', bytes, 5 + 2 * values.len())
         }
-        TagValue::IntArray { values, unsigned } => {
-            let mut bytes = vec![if *unsigned { b'I' } else { b'i' }];
+        TagValue::IntArray { values, .. } => {
+            let mut bytes = vec![b'i'];
             bytes.extend_from_slice(&(values.len() as i32).to_le_bytes());
             for v in values {
                 bytes.extend_from_slice(&v.to_le_bytes());
@@ -581,13 +576,11 @@ fn to_write_record(
             bam |= bit;
         }
     };
-    // BF holds every flag bit, an unpaired read's 0x2, 0x40 and 0x80 too, as htsjdk 6.0.0 and
-    // htslib write it (#1887); 5.0.0 dropped them.
     set(paired, 0x1);
-    set(flags & 0x2 != 0, 0x2);
+    set(paired && flags & 0x2 != 0, 0x2);
     set(unmapped, 0x4);
-    set(flags & 0x40 != 0, 0x40);
-    set(flags & 0x80 != 0, 0x80);
+    set(paired && flags & 0x40 != 0, 0x40);
+    set(paired && flags & 0x80 != 0, 0x80);
     set(flags & 0x10 != 0, 0x10);
     set(flags & 0x100 != 0, 0x100);
     set(flags & 0x800 != 0, 0x800);
@@ -595,14 +588,7 @@ fn to_write_record(
     set(flags & 0x400 != 0, 0x400);
 
     let mut cram = CF_DETACHED;
-    let bases_unknown = record.read_bases.is_empty();
-    // htsjdk 6.0.0 (#1837): a mapped SEQ "*" read is stored with its cigar's query length as RL,
-    // as htslib stores it, so its cigar can be rebuilt; 5.0.0 stored 0 and read back `0M`.
-    let read_length = if bases_unknown && !unmapped {
-        record.cigar.read_length() as i32
-    } else {
-        record.read_bases.len() as i32
-    };
+    let read_length = record.read_bases.len() as i32;
     let read_bases = to_bam_read_bases(&record.read_bases);
 
     let (features, end) = if unmapped {
@@ -629,7 +615,7 @@ fn to_write_record(
     };
 
     let mut mate = 0;
-    if paired {
+    let (mate_start, mate_reference) = if paired {
         if flags & 0x8 != 0 {
             mate |= MF_MATE_UNMAPPED;
             bam |= 0x8;
@@ -638,21 +624,15 @@ fn to_write_record(
             mate |= MF_MATE_NEG_STRAND;
             bam |= 0x20;
         }
+        (record.mate_alignment_start, record.mate_reference_index)
     } else {
-        // An unpaired read's mate bits go in BF but not MF, whose mate-reverse bit htslib takes
-        // to mean the read is paired: htsjdk 6.0.0 (#1887).
-        bam |= flags & (0x8 | 0x20);
-    }
-    // Mate fields are stored for an unpaired read too, as htsjdk 6.0.0 and htslib store them.
-    let (mate_start, mate_reference) = (record.mate_alignment_start, record.mate_reference_index);
-    if bases_unknown {
+        (0, -1)
+    };
+    if record.read_bases.is_empty() {
         cram |= CF_UNKNOWN_BASES;
     }
     let mut qualities = record.base_qualities.clone();
-    if bases_unknown {
-        // QUAL is `*` when SEQ is, and a reader reads RL scores for a record that keeps them.
-        qualities.clear();
-    } else if !qualities.is_empty() {
+    if !qualities.is_empty() {
         cram |= CF_QS_PRESERVED_AS_ARRAY;
     } else if !features.is_empty() {
         qualities = vec![MISSING_QUALITY_SCORE; read_length.max(0) as usize];
@@ -672,10 +652,9 @@ fn to_write_record(
         _ => NO_READGROUP_ID,
     };
 
-    // NM and MD: dropped when they are what a reader would regenerate. Without bases they can't
-    // be, so a SEQ "*" read keeps them, as in htsjdk 6.0.0 and htslib (#1837).
-    let mut strip_nm = !unmapped && !bases_unknown;
-    let mut strip_md = !unmapped && !bases_unknown;
+    // NM and MD: dropped when they are what a reader would regenerate.
+    let mut strip_nm = !unmapped;
+    let mut strip_md = !unmapped;
     if let Some(reference) = reference {
         if !unmapped && !record.cigar.is_empty() && !record.read_bases.is_empty() {
             let (md, nm) = calculate_md_nm(
@@ -704,12 +683,7 @@ fn to_write_record(
     let mut tags = Vec::new();
     for (tag, value) in decoded.iter() {
         let name = tag.name();
-        // An RG naming no @RG line can't go in the RG series and is kept as an ordinary tag, as
-        // htsjdk 6.0.0 and htslib keep it (#1891); 5.0.0 dropped it.
-        if (&name == b"RG" && read_group != NO_READGROUP_ID)
-            || (strip_nm && &name == b"NM")
-            || (strip_md && &name == b"MD")
-        {
+        if &name == b"RG" || (strip_nm && &name == b"NM") || (strip_md && &name == b"MD") {
             continue;
         }
         tags.push(tag_of(name, value)?);
@@ -720,13 +694,12 @@ fn to_write_record(
         bam_flags: bam,
         cram_flags: cram,
         mate_flags: mate,
-        // One byte per char, as BAM stores it: htsjdk 6.0.0 (#1840); 5.0.0 wrote UTF-8.
-        read_name: record.read_name.chars().map(latin1).collect(),
+        read_name: record.read_name.as_bytes().to_vec(),
         reference_index: record.reference_index,
         alignment_start: record.alignment_start,
         alignment_end: end,
         read_length,
-        read_bases: if bases_unknown {
+        read_bases: if record.read_bases.is_empty() {
             Vec::new()
         } else {
             read_bases
@@ -1277,13 +1250,11 @@ impl<'a> CramWriter<'a> {
         let mut contexts: BTreeSet<i32> = BTreeSet::new();
         let mut start = i32::MAX;
         let mut end = 0;
-        let mut last_start = 0;
         for record in records.iter() {
             if record.is_placed() {
                 contexts.insert(record.reference_index);
                 start = start.min(record.alignment_start);
                 end = end.max(record.alignment_end);
-                last_start = last_start.max(record.alignment_start);
             } else {
                 contexts.insert(UNMAPPED_UNPLACED_ID);
             }
@@ -1293,7 +1264,7 @@ impl<'a> CramWriter<'a> {
             1 => {
                 let id = *contexts.iter().next().unwrap();
                 if id >= 0 {
-                    (id, start, placed_span(start, end, last_start))
+                    (id, start, end - start + 1)
                 } else {
                     (UNMAPPED_UNPLACED_ID, 0, 0)
                 }
@@ -1363,7 +1334,16 @@ impl<'a> CramWriter<'a> {
                     self.header.sequences[reference_context as usize].name
                 )));
             }
-            let to = contig.len().min(from + alignment_span.max(0) as usize);
+            // Placed reads all unmapped end at 0, so a slice of them starting past 1 has a negative
+            // span, and 5.0.0's `Arrays.copyOfRange` throws on it at close (htsjdk 6.0.0's #1855
+            // spans their starts instead; not taken).
+            if alignment_span < 0 {
+                return Err(CramError::IllegalArgument(format!(
+                    "{from} > {}",
+                    from as i64 + i64::from(alignment_span)
+                )));
+            }
+            let to = contig.len().min(from + alignment_span as usize);
             md5 = Md5::digest(&contig[from..to]).into();
         }
         let header = SliceHeader {
@@ -1453,18 +1433,6 @@ impl<'a> CramWriter<'a> {
     }
 }
 
-/// A single-reference slice's span. Only placed reads that are all unmapped (an alignment end of
-/// 0) and start past 1 make `end - start + 1` negative; 5.0.0 then threw on the reference
-/// lookup, and htsjdk 6.0.0 (#1855) spans their starts instead, as this does. Every span 5.0.0
-/// wrote is unchanged: upstream's `max(end, start)` would also move those.
-fn placed_span(start: i32, end: i32, last_start: i32) -> i32 {
-    if end < start - 1 {
-        last_start - start + 1
-    } else {
-        end - start + 1
-    }
-}
-
 /// `Slice.getBAIEntries` for a slice being written, whose counts its constructor kept.
 fn bai_entries(
     records: &[WriteRecord],
@@ -1485,14 +1453,13 @@ fn bai_entries(
         landmark_index,
     };
     let mut contexts: BTreeSet<i32> = BTreeSet::new();
-    let (mut start, mut end, mut last_start) = (i32::MAX, 0, 0);
+    let (mut start, mut end) = (i32::MAX, 0);
     let (mut mapped, mut unmapped, mut unplaced) = (0, 0, 0);
     for r in records {
         if r.is_placed() {
             contexts.insert(r.reference_index);
             start = start.min(r.alignment_start);
             end = end.max(r.alignment_end);
-            last_start = last_start.max(r.alignment_start);
             if r.is_unmapped() {
                 unmapped += 1;
             } else {
@@ -1521,10 +1488,7 @@ fn bai_entries(
         if id < 0 {
             return vec![entry(UNMAPPED_UNPLACED_ID, counts(0, 0))];
         }
-        return vec![entry(
-            id,
-            counts(start, placed_span(start, end, last_start)),
-        )];
+        return vec![entry(id, counts(start, end - start + 1))];
     }
     // `getMultiRefAlignmentSpans` and `mergeRecordSpan`.
     let mut spans: std::collections::BTreeMap<i32, Span> = std::collections::BTreeMap::new();
