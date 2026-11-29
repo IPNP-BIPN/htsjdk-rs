@@ -143,6 +143,33 @@ public class BamOpsBench {
     }
   }
 
+  /** One `bai_query*` row: the port's `.bai` opened through a reader, then each chunk list. */
+  static void baiQuery(String name, File bam, File bai) throws Exception {
+    List<String[]> queries = lines(new File(dir, name + "_queries.txt"));
+    List<List<Chunk>> spans = time(name, () -> {
+      List<List<Chunk>> out = new ArrayList<>();
+      try (SamReader r = SamReaderFactory.makeDefault()
+          .enable(SamReaderFactory.Option.CACHE_FILE_BASED_INDEXES)
+          .open(SamInputResource.of(bam).index(bai))) {
+        BrowseableBAMIndex index = r.indexing().getBrowseableIndex();
+        for (String[] q : queries) {
+          BAMFileSpan span =
+              index.getSpanOverlapping(0, Integer.parseInt(q[0]), Integer.parseInt(q[1]));
+          out.add(span == null ? List.of() : span.getChunks());
+        }
+      }
+      return out;
+    });
+    StringBuilder text = new StringBuilder();
+    for (List<Chunk> chunks : spans) {
+      for (Chunk c : chunks) {
+        text.append(c.getChunkStart()).append('-').append(c.getChunkEnd()).append(';');
+      }
+      text.append('\n');
+    }
+    write(java(name, ".txt"), text.toString());
+  }
+
   static long sbiOffset(long i) {
     return ((i / 40) * 9000) << 16 | ((i % 40) * 1500);
   }
@@ -160,30 +187,10 @@ public class BamOpsBench {
       return null;
     });
 
-    File bai = port("bai_build", ".bai");
-    List<String[]> queries = lines(new File(dir, "bai_queries.txt"));
-    List<List<Chunk>> spans = time("bai_query", () -> {
-      List<List<Chunk>> out = new ArrayList<>();
-      try (SamReader r = SamReaderFactory.makeDefault()
-          .enable(SamReaderFactory.Option.CACHE_FILE_BASED_INDEXES)
-          .open(SamInputResource.of(sorted).index(bai))) {
-        BrowseableBAMIndex index = r.indexing().getBrowseableIndex();
-        for (String[] q : queries) {
-          BAMFileSpan span =
-              index.getSpanOverlapping(0, Integer.parseInt(q[0]), Integer.parseInt(q[1]));
-          out.add(span == null ? List.of() : span.getChunks());
-        }
-      }
-      return out;
-    });
-    StringBuilder text = new StringBuilder();
-    for (List<Chunk> chunks : spans) {
-      for (Chunk c : chunks) {
-        text.append(c.getChunkStart()).append('-').append(c.getChunkEnd()).append(';');
-      }
-      text.append('\n');
-    }
-    write(java("bai_query", ".txt"), text.toString());
+    baiQuery("bai_query", sorted, port("bai_build", ".bai"));
+    baiQuery("bai_query_chr", new File(dir, "chr_spread.bam"), new File(dir, "chr_spread.bai"));
+    // The port's lookup row has the same answer and the same htsjdk path; timed again under its name.
+    baiQuery("bai_query_chr_lookup", new File(dir, "chr_spread.bam"), new File(dir, "chr_spread.bai"));
 
     long count = 10_000_000L;
     time("sbi_write", () -> {
