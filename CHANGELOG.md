@@ -60,11 +60,10 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
   their ID as `AbstractVCFCodec` builds them, where they were kept verbatim under their key alone:
   two `##ALT` lines no longer collapse into one when headers are merged, and each renders `ID`
   first.
-- **Two VCF fixes from htsjdk 6.0.0 that turn a 5.0.0 refusal into a read** (`docs/htsjdk-upstream.md`):
-  a space in INFO is read (#1825, issue #1667), and `as_int`, `as_double`, `as_int_list` and
-  `as_double_list` give the default for every spelling of missing (#1849, #1899), where 5.0.0
-  threw `NumberFormatException`. A tab in INFO is still refused, and `as_boolean` still gives
-  5.0.0's `false` for `.`.
+- **VCF reads and refuses as 5.0.0 again**: a space in INFO is refused (`does not allow for
+  whitespace in the INFO field`), and `as_int` and `as_int_list` throw `NumberFormatException` on
+  a `.` substring and `as_double` on any missing value, where #291 had taken 6.0.0's #1825, #1849
+  and #1899. The 12 attribute, 1 read and `info-with-space` golden rows are compared again.
 - **An unterminated string tag is refused as 5.0.0 refuses it**:
   `SAMFormatException: Null-terminated string tag value is not null terminated.`, where 4.2.0
   ran off the buffer with a bare `BufferUnderflowException`.
