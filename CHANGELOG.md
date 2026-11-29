@@ -13,6 +13,19 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
 
 ### Changed
 
+- **An empty interior SAM field is 5.0.0's again**: reported through the stringency, so only
+  `STRICT` refuses the line on that alone. At `LENIENT` and `SILENT` an empty FLAG, POS, MAPQ, PNEXT
+  or TLEN is still fatal, an empty QNAME, CIGAR, SEQ or QUAL is kept and an empty tag is dropped.
+  Oracle-backed by `sam-empty-field` (16 lines at three stringencies).
+- **CRAM 3.1 read names past 0x7F are 5.0.0's**: the name tokeniser splits on UTF-16 chars, writes
+  a one-char fragment as its low byte and a longer one as US-ASCII, and decodes a char byte
+  sign-extended into a buffer of the declared length, so `hé` fails with 5.0.0's
+  `BufferOverflowException`, `hā` reads back `h\x01` and `h€` reads back `h\u{FFAC}`. Oracle-backed by
+  `cram-name-tokeniser`, byte for byte on both sides.
+- **`BamReader::with_empty_blocks`** reads a BAM whose BGZF has empty blocks before its end as
+  5.0.0's `SamReader` does: invisible inside a field, the end of the records at a record's length,
+  a premature EOF elsewhere. `htsjdk_bgzf::empty_block_runs` finds them. `BamReader::new` is
+  unchanged. Oracle-backed by `bam-empty-block` (28 cases).
 - `Tags` takes 48 bytes inline rather than 64: one state byte for the lock and for what its two
   cells hold, and a kept block carries its prefix hash in its own allocation.
 - A deferred genotype block frees its parser once parsed, and records on one contig share its name:

@@ -47,6 +47,10 @@ pub struct BamReader<'a> {
     data: &'a [u8],
     pos: usize,
     pub header: BamHeader,
+    /// Set by [`BamReader::with_empty_blocks`]: how many records 5.0.0 hands out before it stops,
+    /// and the error it then throws, if it throws one.
+    stop: Option<(usize, Option<ReadError>)>,
+    yielded: usize,
 }
 
 impl<'a> BamReader<'a> {
@@ -111,7 +115,109 @@ impl<'a> BamReader<'a> {
                 binary_sequences,
                 raw_text,
             },
+            stop: None,
+            yielded: 0,
         })
+    }
+
+    /// [`BamReader::new`], reading the way htsjdk 5.0.0's `SamReader` reads a BAM file whose
+    /// BGZF stream has empty blocks before its end; `runs` is
+    /// [`htsjdk_bgzf::empty_block_runs`] of the compressed file `data` was inflated from.
+    ///
+    /// 5.0.0 reads each header and record field with its own `read` call (see
+    /// [`htsjdk_bgzf::EmptyBlocks`]). So an empty block inside a field is invisible, two in a row
+    /// inside one end it early, and one where a call starts ends it there. Where a record's
+    /// length is read that ends the records silently; anywhere else it is a premature EOF, and
+    /// the iterator, which reads a record ahead, throws it without handing out the record
+    /// before. The seek to the first record reads past one empty block there, and refuses two
+    /// unless they end the file.
+    pub fn with_empty_blocks(
+        data: &'a [u8],
+        runs: &[htsjdk_bgzf::EmptyBlocks],
+    ) -> Result<Self, ReadError> {
+        // A call reading [from, to) gets -1 from 5.0.0.
+        let fails = |from: usize, to: usize| {
+            to > from
+                && runs.iter().any(|r| {
+                    (r.offset == from) || (r.offset > from && r.offset < to && r.count >= 2)
+                })
+        };
+        let eof = |from: usize, to: usize| ReadError::Truncated {
+            need: to,
+            have: from,
+        };
+        let int_at = |p: usize| {
+            data.get(p..p + 4)
+                .map_or(0, |b| i32::from_le_bytes(b.try_into().unwrap()))
+        };
+
+        // `BAMFileReader.readHeader`'s calls, in order.
+        let text_len = int_at(4).max(0) as usize;
+        let mut calls = vec![(0, 4), (4, 8), (8, 8 + text_len)];
+        let mut p = 8 + text_len;
+        calls.push((p, p + 4));
+        let n_ref = int_at(p).max(0);
+        p += 4;
+        for _ in 0..n_ref {
+            let n = int_at(p).max(1) as usize;
+            calls.extend([(p, p + 4), (p + 4, p + 3 + n), (p + 3 + n, p + 4 + n)]);
+            calls.push((p + 4 + n, p + 8 + n));
+            p += 8 + n;
+            if p > data.len() {
+                break;
+            }
+        }
+        if let Some(&(from, to)) = calls.iter().find(|&&(from, to)| fails(from, to)) {
+            return Err(eof(from, to));
+        }
+        let mut reader = Self::new(data)?;
+        let start = reader.pos;
+
+        // `seek(mFirstRecordPointer)`: past one empty block, and two only into the end of file.
+        if let Some(run) = runs.iter().find(|r| r.offset == start) {
+            if run.count >= 2 {
+                reader.stop = Some((
+                    0,
+                    (!(run.last && run.count <= 3)).then(|| eof(start, start + 4)),
+                ));
+                return Ok(reader);
+            }
+        }
+        let fails_after_seek = |from: usize, to: usize| {
+            if from == start {
+                runs.iter()
+                    .any(|r| r.offset > from && r.offset < to && r.count >= 2)
+            } else {
+                fails(from, to)
+            }
+        };
+
+        const FIELDS: [usize; 12] = [4, 8, 12, 13, 14, 16, 18, 20, 24, 28, 32, 36];
+        let mut at = start;
+        let mut records = 0usize;
+        while at < data.len() {
+            if fails_after_seek(at, at + 4) {
+                reader.stop = Some((records, None));
+                break;
+            }
+            let end = at + 4 + int_at(at).max(0) as usize;
+            let mut from = at + 4;
+            let mut failed = None;
+            for to in FIELDS[1..].iter().map(|f| at + f).chain([end]) {
+                if fails_after_seek(from, to) {
+                    failed = Some(eof(from, to));
+                    break;
+                }
+                from = to;
+            }
+            if failed.is_some() {
+                reader.stop = Some((records.saturating_sub(1), failed));
+                break;
+            }
+            at = end;
+            records += 1;
+        }
+        Ok(reader)
     }
 
     /// Byte offset where the records begin.
@@ -124,6 +230,12 @@ impl Iterator for BamReader<'_> {
     type Item = Result<BamRecord, ReadError>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        if let Some((visible, error)) = &mut self.stop {
+            if self.yielded >= *visible {
+                self.pos = self.data.len();
+                return error.take().map(Err);
+            }
+        }
         if self.pos >= self.data.len() {
             return None;
         }
@@ -131,6 +243,7 @@ impl Iterator for BamReader<'_> {
             Ok(None) => None,
             Ok(Some((record, used))) => {
                 self.pos += used;
+                self.yielded += 1;
                 Some(Ok(record))
             }
             Err(e) => {

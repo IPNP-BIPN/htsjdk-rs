@@ -16,7 +16,9 @@ pub mod termination;
 pub mod vfp;
 mod write;
 
-pub use read::{decompress_all, BgzfError, BgzfReader, DecompressedBlock};
+pub use read::{
+    decompress_all, empty_block_runs, BgzfError, BgzfReader, DecompressedBlock, EmptyBlocks,
+};
 pub use termination::{check_termination, FileTermination};
 pub use write::{BgzfWriter, Deflater};
 

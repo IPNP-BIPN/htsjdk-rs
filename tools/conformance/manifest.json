@@ -153,6 +153,23 @@
       ]
     },
     {
+      "id": "bam-empty-block",
+      "title": "Empty BGZF blocks inside a BAM",
+      "status": "oracle-backed",
+      "harness": "tools/bam-conformance",
+      "why": "htsjdk 5.0.0's BlockCompressedInputStream returns -1 to a read call that starts at an empty block and returns short at one met partway, and BAMFileReader reads each field with its own call: so an empty block before the end of a BAM is invisible inside a field, ends the records silently at a record's length, and is a premature EOF anywhere else. 6.0.0 skips them; BamReader::with_empty_blocks reads as 5.0.0 does.",
+      "compare": {
+        "mode": "keyed"
+      },
+      "cases": [
+        {
+          "dump": "BamEmptyBlockDump",
+          "golden": "crates/htsjdk-bam/tests/data/bam_empty_block.txt.gz",
+          "why": "29 rows (the uncompressed BAM and 28 cases) from a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64, -Dsamjdk.use_libdeflate=false), not yet from the pinned container. The rows hold no compressed bytes, so the platform's zlib does not enter."
+        }
+      ]
+    },
+    {
       "id": "bam-file",
       "title": "BAM file and header",
       "status": "oracle-backed",
@@ -389,6 +406,23 @@
         {
           "dump": "SamFileDump",
           "golden": "crates/htsjdk-bam/tests/data/sam_file.txt.gz"
+        }
+      ]
+    },
+    {
+      "id": "sam-empty-field",
+      "title": "An empty SAM field at each stringency",
+      "status": "oracle-backed",
+      "harness": "tools/sam-text-conformance",
+      "why": "htsjdk 5.0.0 reports an empty field through the stringency, so only STRICT refuses on that alone; LENIENT and SILENT parse on, where an empty number is fatal, an empty name, CIGAR, SEQ or QUAL is kept and an empty tag is dropped.",
+      "compare": {
+        "mode": "named"
+      },
+      "cases": [
+        {
+          "dump": "SamEmptyFieldDump",
+          "golden": "crates/htsjdk-bam/tests/data/sam_empty_field.txt.gz",
+          "why": "64 rows from a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64), not yet from the pinned container. Nothing in it depends on the platform."
         }
       ]
     },
@@ -1502,6 +1536,23 @@
           "dump": "CramDataLossDump",
           "golden": "crates/htsjdk-cram/tests/data/cram_data_loss.txt.gz",
           "why": "19 rows: the reference, five inputs, six CRAMs as 5.0.0 wrote them and six read-backs. From a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64, -Dsamjdk.use_libdeflate=false), not yet from the pinned container; CI re-derives every row but the cram ones there (see compare)."
+        }
+      ]
+    },
+    {
+      "id": "cram-name-tokeniser",
+      "title": "CRAM 3.1 read names past 0x7F",
+      "status": "oracle-backed",
+      "harness": "tools/cram-conformance",
+      "why": "htsjdk 5.0.0's name tokeniser splits a name into UTF-16 chars, writes a one-char fragment as its low byte and a longer one as US-ASCII, and decodes a char byte sign-extended into a buffer of the declared length. So a name past 0x7F comes back changed, zero-padded, or fails with BufferOverflowException; the port encodes to the same bytes and decodes to the same bytes or the same failure.",
+      "compare": {
+        "mode": "named"
+      },
+      "cases": [
+        {
+          "dump": "CramNameTokeniserDump",
+          "golden": "crates/htsjdk-cram/tests/data/cram_name_tokeniser.txt.gz",
+          "why": "33 rows from a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64, -Dfile.encoding=UTF-8, the oracle image's charset), not yet from the pinned container. The tokeniser's streams are rANS Nx16, which does not depend on the platform."
         }
       ]
     },
