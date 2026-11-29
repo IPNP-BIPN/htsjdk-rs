@@ -41,6 +41,17 @@ pub fn phred_to_fastq(quals: &[u8]) -> String {
     quals.iter().map(|&q| (q + 33) as char).collect()
 }
 
+/// Each byte as the `char` of that code point, as Java's `(char) b` widening does; an ASCII run, which
+/// is every real read, is copied whole.
+fn push_latin1(out: &mut String, bytes: &[u8]) {
+    if bytes.is_ascii() {
+        // SAFETY: ASCII bytes are their own UTF-8.
+        unsafe { out.as_mut_vec() }.extend_from_slice(bytes);
+    } else {
+        out.extend(bytes.iter().map(|&b| b as char));
+    }
+}
+
 /// [`encode_tag`] onto the end of `out`, with no string of its own for the two kinds most tags are.
 fn push_tag(out: &mut String, tag: Tag, value: &TagValue) -> Option<()> {
     let [first, second] = tag.name();
@@ -177,17 +188,37 @@ pub fn write_alignment(
     mate_reference_name: &str,
 ) -> Option<String> {
     let mut out = String::new();
+    write_alignment_into(rec, reference_name, mate_reference_name, &mut out)?;
+    Some(out)
+}
+
+/// [`write_alignment`] appended onto `out`, with no string of its own per record or per field.
+///
+/// On `None` (a tag htsjdk refuses to write) `out` holds part of the line; the caller discards it,
+/// as [`crate::sam_file::write_sam`] does with the whole text.
+pub fn write_alignment_into(
+    rec: &BamRecord,
+    reference_name: &str,
+    mate_reference_name: &str,
+    out: &mut String,
+) -> Option<()> {
     out.push_str(&rec.read_name);
     out.push(FIELD_SEPARATOR);
-    out.push_str(&rec.flags.to_string());
+    write!(out, "{}", rec.flags).expect("a String takes any text");
     out.push(FIELD_SEPARATOR);
     out.push_str(reference_name);
     out.push(FIELD_SEPARATOR);
-    out.push_str(&rec.alignment_start.to_string());
+    write!(out, "{}", rec.alignment_start).expect("a String takes any text");
     out.push(FIELD_SEPARATOR);
-    out.push_str(&rec.mapping_quality.to_string());
+    write!(out, "{}", rec.mapping_quality).expect("a String takes any text");
     out.push(FIELD_SEPARATOR);
-    out.push_str(&rec.cigar.to_text());
+    // `Cigar::to_text`, without its string.
+    if rec.cigar.elements.is_empty() {
+        out.push('*');
+    }
+    for e in &rec.cigar.elements {
+        write!(out, "{}{}", e.length, e.op.to_char() as char).expect("a String takes any text");
+    }
     out.push(FIELD_SEPARATOR);
     // htsjdk compares the two names by *reference identity*, with a comment noting the strings
     // are interned. Comparing by value gives the same answer for any record whose names came
@@ -198,26 +229,33 @@ pub fn write_alignment(
         out.push_str(mate_reference_name);
     }
     out.push(FIELD_SEPARATOR);
-    out.push_str(&rec.mate_alignment_start.to_string());
+    write!(out, "{}", rec.mate_alignment_start).expect("a String takes any text");
     out.push(FIELD_SEPARATOR);
-    out.push_str(&rec.inferred_insert_size.to_string());
+    write!(out, "{}", rec.inferred_insert_size).expect("a String takes any text");
     out.push(FIELD_SEPARATOR);
     if rec.read_bases.is_empty() {
         out.push_str(NULL_SEQUENCE_STRING);
     } else {
-        out.extend(rec.read_bases.iter().map(|&b| b as char));
+        push_latin1(out, &rec.read_bases);
     }
     out.push(FIELD_SEPARATOR);
     if rec.base_qualities.is_empty() {
         out.push_str(NULL_QUALS_STRING);
     } else {
-        out.push_str(&phred_to_fastq(&rec.base_qualities));
+        // `phred_to_fastq`, without its string. Below 95 every character is ASCII, so the bytes
+        // go in whole rather than one encoded `char` at a time.
+        if rec.base_qualities.iter().all(|&q| q < 95) {
+            // SAFETY: every byte pushed is below 128, so the string stays UTF-8.
+            unsafe { out.as_mut_vec() }.extend(rec.base_qualities.iter().map(|&q| q + 33));
+        } else {
+            out.extend(rec.base_qualities.iter().map(|&q| (q + 33) as char));
+        }
     }
     for (tag, value) in rec.tags.decoded().iter() {
         out.push(FIELD_SEPARATOR);
-        push_tag(&mut out, *tag, value)?;
+        push_tag(out, *tag, value)?;
     }
-    Some(out)
+    Some(())
 }
 
 /// Decodes bases the way a SAM reader must, which is **not** what a BAM decoder produces.

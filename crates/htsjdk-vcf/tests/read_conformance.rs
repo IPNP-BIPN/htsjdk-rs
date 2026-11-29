@@ -618,3 +618,60 @@ fn the_transformer_reaches_genotype_values_and_the_gt_string() {
         "0%2F1"
     );
 }
+
+/// The streaming reader reads what the whole-file reader reads: the same header, versions and
+/// records, or the same refusal after the same records, eager and deferred, over every case here
+/// and each case again with `\r\n` line ends.
+#[test]
+fn the_streaming_reader_reads_what_the_whole_file_reader_reads() {
+    use htsjdk_vcf::reader::{read_vcf_with, GenotypeParsing, StreamError, VcfStreamReader};
+    let mut texts: Vec<(String, String)> = read_cases()
+        .into_iter()
+        .chain(read_cases_after_headers())
+        .chain(header_cases())
+        .chain(trip_cases())
+        .map(|(label, text)| (label.to_string(), text))
+        .collect();
+    let crlf: Vec<(String, String)> = texts
+        .iter()
+        .map(|(l, t)| (format!("{l}/crlf"), t.replace('\n', "\r\n")))
+        .collect();
+    texts.extend(crlf);
+    for (label, text) in &texts {
+        for parsing in [GenotypeParsing::Eager, GenotypeParsing::Deferred] {
+            let whole = read_vcf_with(text, parsing);
+            let streamed = VcfStreamReader::new(text.as_bytes(), parsing);
+            match (&whole, streamed) {
+                (Err(failure), Err(StreamError::Read(error))) => {
+                    assert!(failure.records.is_empty(), "{label}");
+                    assert_eq!(failure.error, error, "{label}");
+                }
+                (_, Err(error)) => panic!("{label}: the stream refused the header: {error:?}"),
+                (whole, Ok(mut reader)) => {
+                    let mut records = Vec::new();
+                    let mut refusal = None;
+                    for record in reader.records() {
+                        match record {
+                            Ok(record) => records.push(record),
+                            Err(StreamError::Read(error)) => refusal = Some(error),
+                            Err(error) => panic!("{label}: {error:?}"),
+                        }
+                    }
+                    match whole {
+                        Ok(file) => {
+                            assert_eq!(refusal, None, "{label}");
+                            assert_eq!(reader.header(), &file.header, "{label}");
+                            assert_eq!(reader.codec_version(), file.codec_version, "{label}");
+                            assert_eq!(reader.header_version(), file.header_version, "{label}");
+                            assert_eq!(records, file.records, "{label}");
+                        }
+                        Err(failure) => {
+                            assert_eq!(refusal.as_ref(), Some(&failure.error), "{label}");
+                            assert_eq!(records, failure.records, "{label}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -196,14 +196,8 @@ fn bcf2_matches_the_oracle() {
     assert_eq!(lifted, 1, "5.0.0 refuses a null in an Integer INFO list");
 }
 
-/// Every BCF the golden reads, eager and deferred (decision 0048): the same records and the same
-/// bytes for a file that reads, and for one that does not, the same refusal, at the read or from
-/// the first record whose genotypes are looked at.
-#[test]
-fn deferred_bcf_reads_refuse_what_eager_reads_refuse() {
-    use htsjdk_vcf::bcf2::codec::read_bcf_with;
-    use htsjdk_vcf::reader::GenotypeParsing;
-
+/// Every BCF the golden reads: the damaged ones, and each case's VCF converted.
+fn golden_bcf_files() -> Vec<(String, Vec<u8>)> {
     let text = golden();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     for line in text
@@ -222,6 +216,79 @@ fn deferred_bcf_reads_refuse_what_eager_reads_refuse() {
             _ => {}
         }
     }
+    files
+}
+
+/// The streaming reader, over every BCF the golden reads, yields the records the whole-file
+/// read yields, then the same refusal.
+#[test]
+fn the_streaming_bcf_reader_reads_what_the_whole_file_reader_reads() {
+    use htsjdk_vcf::bcf2::codec::{read_bcf_with, Bcf2StreamError, Bcf2StreamReader};
+    use htsjdk_vcf::reader::GenotypeParsing;
+
+    let mut files = golden_bcf_files();
+    assert!(files.len() >= 14, "{} files", files.len());
+    // The smallest file that reads, cut at every byte: the header's refusals and each record's.
+    let whole = files
+        .iter()
+        .filter(|(_, b)| {
+            read_bcf_with(b, GenotypeParsing::Eager).is_ok_and(|f| !f.records.is_empty())
+        })
+        .min_by_key(|(_, b)| b.len())
+        .expect("a file that reads")
+        .clone();
+    files.extend(
+        (0..whole.1.len())
+            .map(|cut| (format!("{} cut at {cut}", whole.0), whole.1[..cut].to_vec())),
+    );
+    for (case, bytes) in &files {
+        for parsing in [GenotypeParsing::Eager, GenotypeParsing::Deferred] {
+            let whole = read_bcf_with(bytes, parsing);
+            let stream = match Bcf2StreamReader::new(bytes.as_slice(), parsing) {
+                Ok(stream) => stream,
+                Err(Bcf2StreamError::Bcf2(error)) => {
+                    let whole = whole.expect_err(case);
+                    assert!(whole.in_header, "{case}");
+                    assert_eq!(whole.error, error, "{case}");
+                    continue;
+                }
+                Err(Bcf2StreamError::Io(error)) => panic!("{case}: {error}"),
+            };
+            let header = stream.header().clone();
+            let mut records = Vec::new();
+            let mut refused = None;
+            for record in stream {
+                match record {
+                    Ok(vc) => records.push(vc),
+                    Err(Bcf2StreamError::Bcf2(error)) => refused = Some(error),
+                    Err(Bcf2StreamError::Io(error)) => panic!("{case}: {error}"),
+                }
+            }
+            match whole {
+                Ok(file) => {
+                    assert_eq!(refused, None, "{case}");
+                    assert_eq!(file.header, header, "{case}");
+                    assert_eq!(file.records, records, "{case}");
+                }
+                Err(failure) => {
+                    assert!(!failure.in_header, "{case}");
+                    assert_eq!(Some(failure.error), refused, "{case}");
+                    assert_eq!(failure.records, records, "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// Every BCF the golden reads, eager and deferred (decision 0048): the same records and the same
+/// bytes for a file that reads, and for one that does not, the same refusal, at the read or from
+/// the first record whose genotypes are looked at.
+#[test]
+fn deferred_bcf_reads_refuse_what_eager_reads_refuse() {
+    use htsjdk_vcf::bcf2::codec::read_bcf_with;
+    use htsjdk_vcf::reader::GenotypeParsing;
+
+    let mut files = golden_bcf_files();
     // None of the golden's damaged files breaks a genotype block, so one is made here: a BCF with
     // sorted samples whose first record's first FORMAT key is typed CHAR rather than an integer
     // offset, which `getDictionaryString` cannot cast.

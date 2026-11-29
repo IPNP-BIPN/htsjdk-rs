@@ -264,99 +264,27 @@ pub fn read_vcf_with(text: &str, parsing: GenotypeParsing) -> Result<VcfFile, Re
         header,
         codec_version,
         header_version,
-        mut line_number,
+        line_number,
     } = established;
 
     let mut records = Vec::new();
     let mut skipped = Vec::new();
-
+    let mut body = BodyDecoder::new(&header, codec_version, line_number, parsing);
     // The body is every line after the `#CHROM` one. `read_header_frame` stops there without
     // saying where, so the count of header lines is what locates it, and that count is the same
     // number the codec left in `lineNo`.
-    // One allocation for the file's sample order, shared by every record's lazy context.
-    let samples: std::sync::Arc<[String]> = std::sync::Arc::from(header.samples.clone());
-    // `VCFHeader.samplesWereAlreadySorted()`, `ParsingUtils.isSorted` over the sample names in
-    // `String.compareTo` order: `parseVCFLine` decodes every record of a file whose samples are
-    // not, so its genotypes are re-encoded on write (keys sorted after `GT`, trailing missing
-    // fields trimmed) rather than copied from the line.
-    let samples_were_already_sorted = header.samples.windows(2).all(|pair| {
-        crate::genotype_type::compare_sample_names(&pair[0], &pair[1])
-            != std::cmp::Ordering::Greater
-    });
-    let source = (parsing == GenotypeParsing::Deferred && samples_were_already_sorted)
-        .then(|| VcfGenotypeSource::new(header.clone(), codec_version));
     let mut last = None;
-    let mut shared_contig: Option<std::sync::Arc<str>> = None;
-    let info_types = InfoTypes::new(&header);
     for line in text.lines().skip(line_number) {
-        let decoded = match decode_line_with(line, &header, &info_types, line_number, codec_version)
-        {
-            Ok(Some(decoded)) => decoded,
+        let variant = match body.decode(line) {
+            Ok(Some(variant)) => variant,
             // A `#` line: no record, no refusal, and no increment of the counter either.
             Ok(None) => {
                 skipped.push(records.len());
                 continue;
             }
-            Err(error) => {
-                return Err(ReadFailure {
-                    error: ReadError::Record(error),
-                    records,
-                })
-            }
+            Err(error) => return Err(ReadFailure { error, records }),
         };
-        // `parseVCFLine` incremented on entry, which is why every field-level message on this line
-        // carries a number one higher than the column check would have reported for it.
-        line_number += 1;
-
-        let mut variant = decoded.variant;
-        last = Some((line_number, line));
-        match (decoded.genotype_block, &source) {
-            (None, _) => {}
-            // Parsed when something first looks (decision 0048).
-            (Some(block), Some(source)) => {
-                let contig = match &shared_contig {
-                    Some(contig) if **contig == *variant.contig => std::sync::Arc::clone(contig),
-                    _ => std::sync::Arc::<str>::from(variant.contig.as_str()),
-                };
-                shared_contig = Some(std::sync::Arc::clone(&contig));
-                let parser = DeferredVcfGenotypes::on_shared_contig(
-                    source,
-                    variant.alleles.clone(),
-                    contig,
-                    variant.start,
-                );
-                variant.genotypes = GenotypesContext::deferred_vcf(block, samples.clone(), parser);
-            }
-            (Some(block), None) => {
-                let context = GenotypeContext {
-                    line,
-                    header: &header,
-                    version: codec_version,
-                    contig: &variant.contig,
-                    pos: variant.start,
-                    line_number,
-                };
-                match parse_genotypes(&block, &variant.alleles, &context) {
-                    // The parsed genotypes AND the text they came from: an untouched record is
-                    // written from the text, which is `LazyGenotypesContext` (#222). Parsing here
-                    // rather than on first access keeps the refusal a malformed genotype produces at
-                    // the read, where every caller of this function already expects it.
-                    Ok(genotypes) => {
-                        variant.genotypes =
-                            GenotypesContext::lazy(genotypes, block, samples.clone());
-                        if !samples_were_already_sorted {
-                            variant.genotypes.decode();
-                        }
-                    }
-                    Err(error) => {
-                        return Err(ReadFailure {
-                            error: ReadError::Record(error),
-                            records,
-                        })
-                    }
-                }
-            }
-        }
+        last = Some(line);
         // Room for the file at the length of its first line, without walking it to count them: a
         // growing vector would hold each size and twice that as it moved. A page of it nothing
         // writes costs nothing.
@@ -365,9 +293,12 @@ pub fn read_vcf_with(text: &str, parsing: GenotypeParsing) -> Result<VcfFile, Re
         }
         records.push(variant);
     }
-    if let (Some(source), Some((line_number, line))) = (&source, last) {
-        source.advance(line_number, line);
+    // Deferred, the whole file was read before anything could look, so a parse names the counter
+    // and the columns of the file's last record.
+    if let Some(line) = last {
+        body.advance(line);
     }
+    drop(body);
 
     Ok(VcfFile {
         header,
@@ -376,6 +307,246 @@ pub fn read_vcf_with(text: &str, parsing: GenotypeParsing) -> Result<VcfFile, Re
         records,
         skipped,
     })
+}
+
+/// The codec's state between data lines: the counter, the deferred-genotype source and what every
+/// record shares. [`read_vcf_with`] and [`VcfStreamReader`] both drive it, line by line, so the two
+/// read the same records.
+struct BodyDecoder<'h> {
+    header: &'h VcfHeader,
+    codec_version: VcfVersion,
+    line_number: usize,
+    info_types: InfoTypes<'h>,
+    /// One allocation for the file's sample order, shared by every record's lazy context.
+    samples: std::sync::Arc<[String]>,
+    /// `VCFHeader.samplesWereAlreadySorted()`, `ParsingUtils.isSorted` over the sample names in
+    /// `String.compareTo` order: `parseVCFLine` decodes every record of a file whose samples are
+    /// not, so its genotypes are re-encoded on write (keys sorted after `GT`, trailing missing
+    /// fields trimmed) rather than copied from the line.
+    samples_were_already_sorted: bool,
+    source: Option<std::sync::Arc<VcfGenotypeSource>>,
+    shared_contig: Option<std::sync::Arc<str>>,
+}
+
+impl<'h> BodyDecoder<'h> {
+    fn new(
+        header: &'h VcfHeader,
+        codec_version: VcfVersion,
+        line_number: usize,
+        parsing: GenotypeParsing,
+    ) -> Self {
+        let samples_were_already_sorted = header.samples.windows(2).all(|pair| {
+            crate::genotype_type::compare_sample_names(&pair[0], &pair[1])
+                != std::cmp::Ordering::Greater
+        });
+        BodyDecoder {
+            header,
+            codec_version,
+            line_number,
+            info_types: InfoTypes::new(header),
+            samples: std::sync::Arc::from(header.samples.clone()),
+            samples_were_already_sorted,
+            source: (parsing == GenotypeParsing::Deferred && samples_were_already_sorted)
+                .then(|| VcfGenotypeSource::new(header.clone(), codec_version)),
+            shared_contig: None,
+        }
+    }
+
+    /// `decodeLine` then `parseVCFLine` on one data line; `None` for a `#` line.
+    fn decode(&mut self, line: &str) -> Result<Option<VariantContext>, ReadError> {
+        let header = self.header;
+        let decoded = match decode_line_with(
+            line,
+            header,
+            &self.info_types,
+            self.line_number,
+            self.codec_version,
+        )
+        .map_err(ReadError::Record)?
+        {
+            Some(decoded) => decoded,
+            None => return Ok(None),
+        };
+        // `parseVCFLine` incremented on entry, which is why every field-level message on this line
+        // carries a number one higher than the column check would have reported for it.
+        self.line_number += 1;
+
+        let mut variant = decoded.variant;
+        match (decoded.genotype_block, &self.source) {
+            (None, _) => {}
+            // Parsed when something first looks (decision 0048).
+            (Some(block), Some(source)) => {
+                let contig = match &self.shared_contig {
+                    Some(contig) if **contig == *variant.contig => std::sync::Arc::clone(contig),
+                    _ => std::sync::Arc::<str>::from(variant.contig.as_str()),
+                };
+                self.shared_contig = Some(std::sync::Arc::clone(&contig));
+                let parser = DeferredVcfGenotypes::on_shared_contig(
+                    source,
+                    variant.alleles.clone(),
+                    contig,
+                    variant.start,
+                );
+                variant.genotypes =
+                    GenotypesContext::deferred_vcf(block, self.samples.clone(), parser);
+            }
+            (Some(block), None) => {
+                let context = GenotypeContext {
+                    line,
+                    header,
+                    version: self.codec_version,
+                    contig: &variant.contig,
+                    pos: variant.start,
+                    line_number: self.line_number,
+                };
+                // The parsed genotypes AND the text they came from: an untouched record is written
+                // from the text, which is `LazyGenotypesContext` (#222). Parsing here rather than
+                // on first access keeps the refusal a malformed genotype produces at the read,
+                // where every caller of this function already expects it.
+                let genotypes = parse_genotypes(&block, &variant.alleles, &context)
+                    .map_err(ReadError::Record)?;
+                variant.genotypes = GenotypesContext::lazy(genotypes, block, self.samples.clone());
+                if !self.samples_were_already_sorted {
+                    variant.genotypes.decode();
+                }
+            }
+        }
+        Ok(Some(variant))
+    }
+
+    /// The codec has decoded `line`: what a deferred parse from now on names.
+    fn advance(&self, line: &str) {
+        if let Some(source) = &self.source {
+            source.advance(self.line_number, line);
+        }
+    }
+}
+
+/// Why a [`VcfStreamReader`] stopped.
+#[derive(Debug)]
+pub enum StreamError {
+    /// The input could not be read, or a line of it is not UTF-8.
+    Io(std::io::Error),
+    /// What [`read_vcf_with`] would have refused.
+    Read(ReadError),
+}
+
+impl From<std::io::Error> for StreamError {
+    fn from(error: std::io::Error) -> Self {
+        StreamError::Io(error)
+    }
+}
+
+/// A VCF read a record at a time from any [`std::io::BufRead`], for a file too big to hold: the
+/// header is read by [`VcfStreamReader::new`], then [`VcfStreamReader::records`] yields what
+/// [`read_vcf_with`] would have put in [`VcfFile::records`], one by one, with the same codec state.
+///
+/// A `.vcf.gz` is `BufReader::new(BgzfReader::new(file))`. `#` lines in the body are skipped, as
+/// [`VcfFile::skipped`] records them. The one difference is deliberate: a deferred genotype parse
+/// names the counter and columns of the latest record read rather than the file's last, which is
+/// what htsjdk's codec holds while a `VCFFileReader` is iterated.
+pub struct VcfStreamReader<R> {
+    input: R,
+    header: VcfHeader,
+    codec_version: VcfVersion,
+    header_version: Option<VcfVersion>,
+    line_number: usize,
+    parsing: GenotypeParsing,
+}
+
+impl<R: std::io::BufRead> VcfStreamReader<R> {
+    /// Reads the header: every `##` line and the `#CHROM` line after them.
+    pub fn new(mut input: R, parsing: GenotypeParsing) -> Result<Self, StreamError> {
+        let mut text = String::new();
+        loop {
+            let at = text.len();
+            if input.read_line(&mut text)? == 0 || !text[at..].starts_with("##") {
+                break;
+            }
+        }
+        let established = establish_header(&text).map_err(StreamError::Read)?;
+        Ok(VcfStreamReader {
+            input,
+            header: established.header,
+            codec_version: established.codec_version,
+            header_version: established.header_version,
+            line_number: established.line_number,
+            parsing,
+        })
+    }
+
+    pub fn header(&self) -> &VcfHeader {
+        &self.header
+    }
+
+    /// [`VcfFile::codec_version`].
+    pub fn codec_version(&self) -> VcfVersion {
+        self.codec_version
+    }
+
+    /// [`VcfFile::header_version`].
+    pub fn header_version(&self) -> Option<VcfVersion> {
+        self.header_version
+    }
+
+    /// The records, read as they are asked for. The first error ends the iteration.
+    pub fn records(&mut self) -> VcfRecords<'_, R> {
+        VcfRecords {
+            input: &mut self.input,
+            body: BodyDecoder::new(
+                &self.header,
+                self.codec_version,
+                self.line_number,
+                self.parsing,
+            ),
+            line: String::new(),
+            done: false,
+        }
+    }
+}
+
+/// The iterator [`VcfStreamReader::records`] answers.
+pub struct VcfRecords<'a, R> {
+    input: &'a mut R,
+    body: BodyDecoder<'a>,
+    line: String,
+    done: bool,
+}
+
+impl<R: std::io::BufRead> Iterator for VcfRecords<'_, R> {
+    type Item = Result<VariantContext, StreamError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while !self.done {
+            self.line.clear();
+            match self.input.read_line(&mut self.line) {
+                Ok(0) => self.done = true,
+                Ok(_) => {
+                    // `str::lines`: a `\n` or a `\r\n` ends a line; a lone `\r` at the end stays.
+                    let line = match self.line.strip_suffix('\n') {
+                        Some(line) => line.strip_suffix('\r').unwrap_or(line),
+                        None => &self.line,
+                    };
+                    match self.body.decode(line) {
+                        Ok(None) => continue,
+                        Ok(Some(variant)) => {
+                            self.body.advance(line);
+                            return Some(Ok(variant));
+                        }
+                        Err(error) => {
+                            self.done = true;
+                            return Some(Err(StreamError::Read(error)));
+                        }
+                    }
+                }
+                Err(error) => {
+                    self.done = true;
+                    return Some(Err(StreamError::Io(error)));
+                }
+            }
+        }
+        None
+    }
 }
 
 /// The site columns as the splitter left them, which the genotype layer needs only because one of

@@ -49,11 +49,16 @@ public class CramBench {
 
   static <T> T time(String name, Callable<T> op) throws Exception {
     T out = op.call();
+    Usage usage = new Usage();
     for (int r = 0; r < reps; r++) {
+      double began = Usage.begin();
       long t0 = System.nanoTime();
       op.call();
-      System.out.printf(Locale.ROOT, "java_%s_run%d_secs=%.6f%n", name, r, (System.nanoTime() - t0) / 1e9);
+      long t1 = System.nanoTime();
+      usage.end(began);
+      System.out.printf(Locale.ROOT, "java_%s_run%d_secs=%.6f%n", name, r, (t1 - t0) / 1e9);
     }
+    usage.print(name, reps);
     return out;
   }
 

@@ -142,6 +142,121 @@ impl Iterator for BamReader<'_> {
     }
 }
 
+/// A failure of [`BamStreamReader`]: the input itself, or what [`BamReader`] would report.
+#[derive(Debug)]
+pub enum BamStreamError {
+    Io(std::io::Error),
+    Read(ReadError),
+}
+
+impl From<std::io::Error> for BamStreamError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// [`BamReader`] over a decompressed stream rather than a whole file in memory: the header,
+/// then one record at a time, decoded as [`BamReader`] decodes them, so that only the header
+/// and the current record are held. Wrap a `.bam` in `htsjdk_bgzf::BgzfReader`; a plain
+/// `Read` should be buffered, as the records are read in exact lengths.
+#[derive(Debug)]
+pub struct BamStreamReader<R> {
+    input: R,
+    /// The current record's bytes from `pos`, and after the header any it read past itself.
+    buf: Vec<u8>,
+    pos: usize,
+    eof: bool,
+    failed: bool,
+    pub header: BamHeader,
+}
+
+impl<R: std::io::Read> BamStreamReader<R> {
+    /// `BAMFileReader.readHeader`, refusing what [`BamReader::new`] refuses.
+    pub fn new(mut input: R) -> Result<Self, BamStreamError> {
+        let mut buf = Vec::new();
+        let mut eof = false;
+        loop {
+            match BamReader::new(&buf) {
+                // Grown geometrically, so a long dictionary is not reparsed once per entry.
+                Err(ReadError::Truncated { need, .. }) if !eof => {
+                    let want = (need - buf.len()).max(buf.len()).max(1 << 16);
+                    eof = read_up_to(&mut input, &mut buf, want)? < want;
+                }
+                Err(error) => return Err(BamStreamError::Read(error)),
+                Ok(reader) => {
+                    let (header, pos) = (reader.header, reader.pos);
+                    return Ok(Self {
+                        input,
+                        buf,
+                        pos,
+                        eof,
+                        failed: false,
+                        header,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Makes `n` bytes from `pos` available, or as many as the input has left.
+    fn fill(&mut self, n: usize) -> std::io::Result<()> {
+        let have = self.buf.len() - self.pos;
+        if have >= n || self.eof {
+            return Ok(());
+        }
+        self.buf.drain(..self.pos);
+        self.pos = 0;
+        self.eof = read_up_to(&mut self.input, &mut self.buf, n - have)? < n - have;
+        Ok(())
+    }
+}
+
+/// Appends up to `n` bytes of `input` to `buf`, fewer only at its end; answers how many.
+fn read_up_to(
+    input: &mut impl std::io::Read,
+    buf: &mut Vec<u8>,
+    n: usize,
+) -> std::io::Result<usize> {
+    use std::io::Read;
+    input.take(n as u64).read_to_end(buf)
+}
+
+impl<R: std::io::Read> Iterator for BamStreamReader<R> {
+    type Item = Result<BamRecord, BamStreamError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
+        if let Err(error) = self.fill(4) {
+            self.failed = true;
+            return Some(Err(error.into()));
+        }
+        let rest = &self.buf[self.pos..];
+        if rest.is_empty() {
+            return None;
+        }
+        if let Some(length) = rest.get(..4) {
+            let length = i32::from_le_bytes(length.try_into().unwrap());
+            if let Err(error) = self.fill(4 + length.max(0) as usize) {
+                self.failed = true;
+                return Some(Err(error.into()));
+            }
+        }
+        match BamRecord::decode(&self.buf[self.pos..]) {
+            Ok(None) => None,
+            Ok(Some((record, used))) => {
+                self.pos += used;
+                Some(Ok(record))
+            }
+            Err(e) => {
+                self.failed = true;
+                Some(Err(BamStreamError::Read(ReadError::Record(e))))
+            }
+        }
+    }
+}
+
 /// `SAMTextHeaderCodec.parseHeaderRecord`, reduced to what a well-formed header needs.
 ///
 /// Unknown `@` line types are dropped rather than rejected, which is what htsjdk does at
@@ -351,6 +466,59 @@ mod tests {
                 ),
                 "a header cut at {cut} must be refused"
             );
+        }
+    }
+
+    /// The stream reader, fed a byte at a time or whole, answers what [`BamReader`] answers:
+    /// the header, the records, and the refusal of a file cut anywhere.
+    #[test]
+    fn the_stream_reader_reads_what_the_whole_file_reader_reads() {
+        struct Trickle<'a>(&'a [u8]);
+        impl std::io::Read for Trickle<'_> {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                let n = out.len().min(self.0.len()).min(1);
+                out[..n].copy_from_slice(&self.0[..n]);
+                self.0 = &self.0[n..];
+                Ok(n)
+            }
+        }
+        let (h, records) = sample();
+        let bytes = write(&h, &records);
+        let mut bad_length = bytes.clone();
+        let first = BamReader::new(&bytes).unwrap().records_start();
+        bad_length[first..first + 4].copy_from_slice(&(-5i32).to_le_bytes());
+        let mut inputs: Vec<Vec<u8>> = (0..=bytes.len()).map(|cut| bytes[..cut].to_vec()).collect();
+        inputs.push(bad_length);
+        inputs.push(b"SAM\x01rest".to_vec());
+        for input in &inputs {
+            let whole = BamReader::new(input).map(|r| {
+                let header = r.header.clone();
+                (header, r.collect::<Vec<_>>())
+            });
+            for trickle in [false, true] {
+                let stream = if trickle {
+                    BamStreamReader::new(Box::new(Trickle(input)) as Box<dyn std::io::Read>)
+                } else {
+                    BamStreamReader::new(Box::new(input.as_slice()) as Box<dyn std::io::Read>)
+                };
+                let stream = stream.map_err(|e| match e {
+                    BamStreamError::Read(e) => e,
+                    BamStreamError::Io(e) => panic!("{e}"),
+                });
+                let stream = stream.map(|r| {
+                    let header = r.header.clone();
+                    let records: Vec<_> = r
+                        .map(|r| {
+                            r.map_err(|e| match e {
+                                BamStreamError::Read(e) => e,
+                                BamStreamError::Io(e) => panic!("{e}"),
+                            })
+                        })
+                        .collect();
+                    (header, records)
+                });
+                assert_eq!(stream, whole, "{} bytes, trickled: {trickle}", input.len());
+            }
         }
     }
 
