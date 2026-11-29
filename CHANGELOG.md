@@ -21,6 +21,21 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
   of 50 records; a whole read of that CRAM 12% fewer cycles. The first port is kept for the
   tests, which hold the two to the same qualities or the same error on cut and damaged blocks.
   The encoder uses the same table and writes the same bytes, 2% faster.
+- **CRAM 3.1 read names decode 4 times faster, same names, same refusals**. The
+  name tokeniser writes each name straight into its output and keeps only where its tokens end,
+  where htsjdk keeps every decoded name as a list of strings; a later name's MATCH, DELTA or DUP
+  reads that slice. 3.9 rather than 15.6 Gcycles on the name blocks of a real Illumina CRAM
+  (4.1 times htsjdk 5.0.0), 7% fewer cycles for the whole read. The first port is kept for the
+  tests, which hold the two to the same names or the same error on cut and damaged blocks.
+- **CRAM 3.1 rANS Nx16 decodes 2 to 2.7 times faster, same bytes, same refusals** (decision 0052).
+  Each context's lookup is one packed word per slot, a round of states that cannot run out of
+  input renormalises without a branch, run-length decoding writes runs whole, and on x86-64 the
+  32-state order-1 loop runs on AVX2 when the CPU has it. Damaged tables and the end of a stream
+  go through the first port's loops, and a differential test holds the two together.
+- **CRAM 3.0 rANS 4x8 decodes about 1.4 times faster, same bytes, same refusals.** A round of
+  four states with room for four two-byte refills refills without a branch, and order 1 keeps a
+  table only for the contexts a block writes (htsjdk allocates all 256, 1.5 MiB per block). A
+  differential test holds the new loops to the first port's, planted initial states included.
 - **A multi-interval query no longer drops references a file holds out of dictionary order**,
   diverging from htsjdk 5.0.0 / GATK 4.7.0.0 on purpose, as htsjdk 6.0.0 does (samtools/htsjdk#1877,
   issue #1271). `MultipleIntervalsFilter` walked one cursor over every interval, so on an indexed
@@ -88,6 +103,10 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
 
 ### Fixed
 
+- **`##ALT`, `##META`, `##SAMPLE` and (from VCFv4.3) `##PEDIGREE` lines are structured**, keyed by
+  their ID as `AbstractVCFCodec` builds them, where they were kept verbatim under their key alone:
+  two `##ALT` lines no longer collapse into one when headers are merged, and each renders `ID`
+  first.
 - **Two VCF fixes from htsjdk 6.0.0 that turn a 5.0.0 refusal into a read** (`docs/htsjdk-upstream.md`):
   a space in INFO is read (#1825, issue #1667), and `as_int`, `as_double`, `as_int_list` and
   `as_double_list` give the default for every spelling of missing (#1849, #1899), where 5.0.0
