@@ -42,6 +42,11 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
   `.vcf.gz` and `.tbi` are byte-identical to Java's, at 8.5–8.8 s CPU against 11.7–12.0 s and
   12–18 MB peak RSS against 1.3 GB. The previous pattern, a real `file_pointer` per record,
   took 10.0–10.1 s. `TabixIndex::resolve_pointers` is new.
+- **VCF decode and encode do less per record**: QUAL is formatted without Java 17's big-integer
+  overflow test below the exponent where it can fire, and without intermediate copies. INFO is
+  written from a stable sort of the borrowed attributes rather than a map of copied values, and
+  decode moves its strings into the record. On the gnomAD chr20 rewrite above this is 6.6–6.8 s
+  CPU and 94 G instructions, against 8.6–9.2 s and 116 G before; the output is unchanged.
 
 - **Header lookups a caller can keep**: `record_parse::InfoTypes` now owns its ids, and the new
   `encoder::HeaderIds` holds what `VcfEncoder` looks up per record (`VcfEncoder::with_ids`).
