@@ -27,8 +27,9 @@ transcribed from 4.2.0 and say so; every suite now runs against 5.0.0, and the 1
 moved are ported
 ([decision 0047](docs/decisions/0047-the-reference-moves-to-htsjdk-5.0.0.md), which supersedes the
 pin of [0042](docs/decisions/0042-the-reference-version-is-pinned-by-the-consumers-not-by-this-repository.md)).
-gatk-rs, still at GATK 4.6.2.0, pins this repository by revision and keeps 4.2.0's behaviour
-until it moves that pin.
+gatk-rs (GATK 4.7.0.0) and picard-rs (Picard 3.5.0) pin this repository by revision. Both pins
+include the move to 5.0.0. Neither includes the deliberate divergences toward htsjdk 6.0.0 that
+`docs/htsjdk-upstream.md` lists, so on those inputs both consumers still give 5.0.0's output.
 
 ## Scope
 
@@ -300,8 +301,8 @@ python3 tools/conformance/run_suite.py --suites bgzf
 A suite's `status` is part of the claim it supports: **oracle-backed** means CI re-derives the
 golden in the pinned container on every run; **unchecked** means it has never been re-derived.
 Decision 0022 found one corpus in the second category and decision 0040 closed it: `format` has been
-re-derived on every push since and agrees, so **all 86 suites are oracle-backed** and no committed
-golden here is unchecked. The zlib vectors decision 0001 rests on joined them in the same pass:
+re-derived on every push since and agrees, so all suites, 89 today, are oracle-backed and no
+committed golden here is unchecked. The zlib vectors decision 0001 rests on joined them in the same pass:
 they had been confirmed inside the pinned container once, by hand, and are now regenerated on every
 push like everything else.
 
