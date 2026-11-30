@@ -31,6 +31,18 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
   answers Java's 2785134 records at 2.6 s CPU against 3.7 s, 277 MB read against 348 MB, and
   7 MB peak RSS against 1.4 GB (`bam-query-bench`, `tools/benchmark/BamQueryBench.java`).
 
+- **A streaming `.vcf.gz` writer that builds its `.tbi` as it writes**:
+  `htsjdk_vcf::gz_writer::VcfGzWriter` is `VariantContextWriterBuilder` of 5.0.0 on a
+  block-compressed output. Each record is indexed at the virtual pointer before its line, and
+  the index is finalized at the terminator's offset. A dictionary only sizes the index builder,
+  but a contig it does not name is refused, as 5.0.0 refuses it with a `NullPointerException`.
+  The pointers are stand-ins resolved at `finish`, so blocks still deflate in parallel. Both files
+  are 5.0.0's bytes under its default deflater (libdeflate), serial or parallel: oracle-backed by
+  `vcf-gz-on-the-fly`. On gnomAD chr20 (5626080 records, re-read from its `.vcf.gz`), the
+  `.vcf.gz` and `.tbi` are byte-identical to Java's, at 8.5–8.8 s CPU against 11.7–12.0 s and
+  12–18 MB peak RSS against 1.3 GB. The previous pattern, a real `file_pointer` per record,
+  took 10.0–10.1 s. `TabixIndex::resolve_pointers` is new.
+
 - **Header lookups a caller can keep**: `record_parse::InfoTypes` now owns its ids, and the new
   `encoder::HeaderIds` holds what `VcfEncoder` looks up per record (`VcfEncoder::with_ids`).
   Both can sit beside their header in a caller's struct, so `decode_line` and

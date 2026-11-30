@@ -301,6 +301,22 @@ pub struct TabixIndex {
 }
 
 impl TabixIndex {
+    /// The index of a file written through stand-in pointers
+    /// (`BgzfWriter::logical_file_pointer`), with each mapped to the real one by `resolve`
+    /// (`BgzfWriter::resolve_file_pointer`). The map must be strictly increasing, so every choice
+    /// the builder made on the stand-ins is the one it would have made on the real pointers.
+    pub fn resolve_pointers(&mut self, resolve: impl Fn(u64) -> u64) {
+        for content in self.indices.iter_mut().flatten() {
+            for chunk in content.bins.iter_mut().flat_map(|bin| &mut bin.chunks) {
+                chunk.start = resolve(chunk.start);
+                chunk.end = resolve(chunk.end);
+            }
+            for entry in &mut content.linear_index {
+                *entry = resolve(*entry as u64) as i64;
+            }
+        }
+    }
+
     /// `TabixIndex.write`: the little-endian body, before it is block compressed.
     pub fn write_body(&self) -> Vec<u8> {
         let mut out = Vec::new();

@@ -642,6 +642,26 @@
       ]
     },
     {
+      "id": "vcf-gz-on-the-fly",
+      "title": "A .vcf.gz and its .tbi written in one pass",
+      "status": "oracle-backed",
+      "harness": "tools/vcf-conformance",
+      "why": "VariantContextWriterBuilder on a block-compressed output: VCFWriter over a BlockCompressedOutputStream with a TabixIndexCreator fed each record's virtual pointer before its line, finalized at close after the last block is flushed and the terminator written, so the last chunk ends at the terminator. A dictionary only sizes the builder, but a contig it does not name is a NullPointerException. The index carries block addresses, so it follows the deflater: the suite runs with 5.0.0's default, libdeflate, which the port's BgzfWriter also defaults to, and compares both files' bytes.",
+      "java_props": [
+        "-Dsamjdk.use_libdeflate=true"
+      ],
+      "compare": {
+        "mode": "keyed"
+      },
+      "cases": [
+        {
+          "dump": "VcfGzOnTheFlyDump",
+          "golden": "crates/htsjdk-vcf/tests/data/vcf_gz_on_the_fly.txt.gz",
+          "why": "From a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64, -Dsamjdk.use_libdeflate=true); CI re-derives it."
+        }
+      ]
+    },
+    {
       "id": "textual-index",
       "title": "TextualBAMIndexWriter, whose spacing is not uniform",
       "status": "oracle-backed",
