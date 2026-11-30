@@ -796,6 +796,12 @@ fn site_records_encode_as_records_do() {
             let encoder = VcfEncoder::new(&header);
             let allowing = VcfEncoder::new(&header)
                 .with_missing_fields(htsjdk_vcf::encoder::MissingFields::Allow);
+            // A header without the DP line: a key the read found declared is missing here.
+            let mut narrow = header.clone();
+            narrow.lines.retain(
+                |line| !matches!(line, HeaderLine::Compound { key, id, .. } if key == "INFO" && id == "DP"),
+            );
+            let narrowing = VcfEncoder::new(&narrow);
             let records: Vec<_> = eager.records().collect();
             let sites: Vec<_> = lazy.site_records().collect();
             assert_eq!(records.len(), sites.len(), "{label}");
@@ -850,7 +856,7 @@ fn site_records_encode_as_records_do() {
                             site.set_filters(Some(vec!["LowQual".into()]));
                         }
                         // Refusing what the header lacks, and writing it anyway.
-                        for encoder in [&encoder, &allowing] {
+                        for encoder in [&encoder, &allowing, &narrowing] {
                             let (mut a, mut b) = (String::new(), String::new());
                             let ea = encoder.encode_into(&record, &mut a);
                             let eb = encoder.encode_site_into(&site, &mut b);

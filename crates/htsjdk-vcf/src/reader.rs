@@ -463,6 +463,7 @@ impl<'h> BodyDecoder<'h> {
             line: take_line(buffer, len),
             cols: site.cols,
             info_kept: site.info_kept,
+            info_declared: site.info_declared,
             qual: site.qual,
             start: site.start,
             stop: site.stop,
@@ -599,6 +600,8 @@ pub struct SiteRecord {
     /// Where each of the eight site columns ends in `line`.
     cols: [u32; NUM_STANDARD_FIELDS],
     info_kept: bool,
+    /// Every key of the kept INFO is declared in the header it was read with.
+    info_declared: bool,
     qual: crate::record_parse::QualText,
     start: i64,
     stop: i64,
@@ -638,6 +641,7 @@ impl SiteRecord {
             line,
             cols,
             info_kept,
+            info_declared: false,
             qual: crate::record_parse::QualText::AsIs,
             start: variant.start,
             stop: variant.stop,
@@ -670,6 +674,12 @@ impl SiteRecord {
 
     pub(crate) fn info_kept(&self) -> bool {
         self.info_kept
+    }
+
+    /// The INFO types of the header that declares every key of the kept INFO, when one does.
+    pub(crate) fn declared_by(&self) -> Option<&crate::record_parse::InfoTypes> {
+        let shared = self.shared.as_ref().filter(|_| self.info_declared)?;
+        Some(&shared.info_types)
     }
 
     pub(crate) fn puts(&self) -> &[(String, Value)] {

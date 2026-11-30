@@ -112,6 +112,9 @@ pub struct VcfEncoder<'a> {
     /// `outputTrailingFormatFields`. htsjdk defaults it to false, i.e. trailing missing fields
     /// *are* trimmed.
     output_trailing_format_fields: bool,
+    /// The [`InfoTypes`](crate::record_parse::InfoTypes) build last checked against the INFO ids,
+    /// shifted left one, with the low bit set when the ids hold every one of its keys.
+    covered: std::sync::atomic::AtomicU64,
 }
 
 impl<'a> VcfEncoder<'a> {
@@ -133,6 +136,7 @@ impl<'a> VcfEncoder<'a> {
             ids,
             missing_fields: MissingFields::default(),
             output_trailing_format_fields: false,
+            covered: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -144,6 +148,19 @@ impl<'a> VcfEncoder<'a> {
     pub fn with_trailing_format_fields(mut self, yes: bool) -> Self {
         self.output_trailing_format_fields = yes;
         self
+    }
+
+    /// Whether the header's INFO ids hold every id of `types`, remembered for the last `types`.
+    fn covers(&self, types: &crate::record_parse::InfoTypes) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let seen = self.covered.load(Relaxed);
+        if seen >> 1 == types.id() {
+            return seen & 1 == 1;
+        }
+        let covered = types.ids().all(|id| self.ids.info_ids.contains(id));
+        self.covered
+            .store(types.id() << 1 | u64::from(covered), Relaxed);
+        covered
     }
 
     fn check_header(
@@ -235,7 +252,7 @@ impl<'a> VcfEncoder<'a> {
         let site = (vc.contig.as_str(), vc.start);
         self.write_filters(vc.filters.as_deref(), site, out)?;
         out.push('\t');
-        self.write_info(&vc.attributes, raw_info, site, out)?;
+        self.write_info(&vc.attributes, raw_info, false, site, out)?;
 
         // FORMAT and the sample columns.
         //
@@ -295,8 +312,8 @@ impl<'a> VcfEncoder<'a> {
             }
             QualText::Whole => out.push_str(qual.split_once('.').map_or(qual, |(whole, _)| whole)),
             QualText::Value => {
-                let log10_p_error = crate::record_parse::parse_qual(qual)
-                    .expect("the read proved QUAL parses");
+                let log10_p_error =
+                    crate::record_parse::parse_qual(qual).expect("the read proved QUAL parses");
                 if log10_p_error != crate::variant::NO_LOG10_PERROR {
                     // `getPhredScaledQual()`, as the decoded record would answer it.
                     format_qual_value_into((log10_p_error * -10.0) + 0.0, out);
@@ -320,7 +337,11 @@ impl<'a> VcfEncoder<'a> {
         }
         out.push('\t');
         let info = &line[cols[6] as usize + 1..cols[7] as usize];
-        self.write_info(record.puts(), record.info_kept().then_some(info), site, out)?;
+        // The read found every key in its header's INFO types: when this header declares them all
+        // too, no key of the text can be missing from it.
+        let checked = record.declared_by().is_some_and(|types| self.covers(types));
+        let raw_info = record.info_kept().then_some(info);
+        self.write_info(record.puts(), raw_info, checked, site, out)?;
         // The genotype block, tab included, copied as `unparsed()` is.
         out.push_str(&line[cols[7] as usize..]);
         Ok(())
@@ -366,11 +387,12 @@ impl<'a> VcfEncoder<'a> {
         &self,
         attributes: &[(String, Value)],
         raw_info: Option<&str>,
+        raw_checked: bool,
         site: (&str, i64),
         out: &mut String,
     ) -> Result<(), EncodeError> {
         let raw_fields = raw_info.map(crate::record_parse::info_fields);
-        if self.missing_fields != MissingFields::Allow {
+        if self.missing_fields != MissingFields::Allow && !raw_checked {
             for (_, key, _) in raw_fields.clone().into_iter().flatten() {
                 self.check_header(self.ids.info_ids.contains(key), key, "INFO", site)?;
             }

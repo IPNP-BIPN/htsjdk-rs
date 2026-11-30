@@ -304,7 +304,11 @@ impl Hasher for IdHasher {
 /// scanning every header line for every INFO key of every record. It owns its ids, so a caller
 /// can keep it beside the header it was built from; it is that header's only.
 #[derive(Debug, Clone)]
-pub struct InfoTypes(HashMap<String, LineType, BuildHasherDefault<IdHasher>>);
+pub struct InfoTypes {
+    types: HashMap<String, LineType, BuildHasherDefault<IdHasher>>,
+    /// Which build this is, never reused: an encoder remembers the one it found its INFO ids in.
+    id: u64,
+}
 
 impl InfoTypes {
     pub fn new(header: &VcfHeader) -> Self {
@@ -320,11 +324,25 @@ impl InfoTypes {
                 }
             }
         }
-        Self(types)
+        Self::from_types(types)
+    }
+
+    fn from_types(types: HashMap<String, LineType, BuildHasherDefault<IdHasher>>) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self { types, id }
     }
 
     fn get(&self, key: &str) -> Option<LineType> {
-        self.0.get(key).copied()
+        self.types.get(key).copied()
+    }
+
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub(crate) fn ids(&self) -> impl Iterator<Item = &str> {
+        self.types.keys().map(String::as_str)
     }
 }
 
@@ -448,7 +466,7 @@ fn parse_vcf_line(
     // `END` wins over the reference allele's length, and nothing checks that the result is sane.
     // A canonical text's value is the text the attribute would format to.
     let end = match canonical {
-        Some(end) => end.map(std::borrow::Cow::Borrowed),
+        Some(canonical) => canonical.end.map(std::borrow::Cow::Borrowed),
         None => attributes
             .iter()
             .find(|(key, _)| key == "END")
@@ -512,13 +530,21 @@ pub fn raw_info_is_canonical(text: &str, info_types: &InfoTypes, version: VcfVer
     canonical_info(text, info_types, version).is_some()
 }
 
-/// [`raw_info_is_canonical`], answering with the text of `END` when it is: `Some(None)` when
-/// there is none, and `Some(Some(""))` for a bare `END`.
+/// What [`canonical_info`] found of a canonical INFO text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CanonicalInfo<'t> {
+    /// The text of `END`: `None` when there is none, `Some("")` for a bare `END`.
+    pub end: Option<&'t str>,
+    /// Every key is declared in the header, so an encoder with its INFO ids need not look again.
+    pub declared: bool,
+}
+
+/// [`raw_info_is_canonical`], answering with what it found when it is.
 fn canonical_info<'t>(
     text: &'t str,
     info_types: &InfoTypes,
     version: VcfVersion,
-) -> Option<Option<&'t str>> {
+) -> Option<CanonicalInfo<'t>> {
     if text.is_empty() || text == MISSING_VALUE {
         return None;
     }
@@ -545,6 +571,7 @@ fn canonical_info<'t>(
     let bytes = text.as_bytes();
     let mut previous: Option<&str> = None;
     let mut end = None;
+    let mut declared = true;
     let mut from = 0;
     loop {
         let mut at = from;
@@ -573,21 +600,22 @@ fn canonical_info<'t>(
         if key == "END" {
             end = Some(value.unwrap_or(""));
         }
+        let line_type = info_types.get(key);
+        declared &= line_type.is_some();
         match value {
             Some(value) => {
-                if value.is_empty() || (value == "0" && info_types.get(key) == Some(LineType::Flag))
-                {
+                if value.is_empty() || (value == "0" && line_type == Some(LineType::Flag)) {
                     return None;
                 }
             }
             None => {
-                if info_types.get(key).is_some_and(|t| t != LineType::Flag) {
+                if line_type.is_some_and(|t| t != LineType::Flag) {
                     return None;
                 }
             }
         }
         if at == bytes.len() {
-            return Some(end);
+            return Some(CanonicalInfo { end, declared });
         }
         from = at + 1;
     }
@@ -601,6 +629,8 @@ pub(crate) struct RawSite {
     pub stop: i64,
     /// INFO is not `.`: it is kept as text.
     pub info_kept: bool,
+    /// Every INFO key is declared in the header the record was read with.
+    pub info_declared: bool,
     pub qual: QualText,
 }
 
@@ -713,10 +743,11 @@ pub(crate) fn raw_site(
         }
     }
     let start: i64 = pos.parse().ok()?;
-    let (info_kept, end) = if info == MISSING_VALUE {
-        (false, None)
+    let (info_kept, end, info_declared) = if info == MISSING_VALUE {
+        (false, None, true)
     } else {
-        (true, canonical_info(info, info_types, version)?)
+        let canonical = canonical_info(info, info_types, version)?;
+        (true, canonical.end, canonical.declared)
     };
     let stop = match end {
         Some(end) => end.parse().ok()?,
@@ -733,6 +764,7 @@ pub(crate) fn raw_site(
         start,
         stop,
         info_kept,
+        info_declared,
         qual: qual_text,
     })
 }
@@ -1109,7 +1141,7 @@ mod canonical_info_tests {
     /// Every text of up to six bytes over the bytes that matter agrees with the reference.
     #[test]
     fn fused_pass_is_the_field_walk() {
-        let types = InfoTypes(
+        let types = InfoTypes::from_types(
             [
                 ("F", LineType::Flag),
                 ("I", LineType::Integer),
@@ -1131,9 +1163,10 @@ mod canonical_info_tests {
         }
         for text in &texts {
             for version in [VcfVersion::Vcf4_2, VcfVersion::Vcf4_3] {
+                let declared = info_fields(text).all(|(_, key, _)| types.get(key).is_some());
                 assert_eq!(
-                    canonical_info(text, &types, version),
-                    reference(text, &types, version),
+                    canonical_info(text, &types, version).map(|c| (c.end, c.declared)),
+                    reference(text, &types, version).map(|end| (end, declared)),
                     "{text:?} {version:?}"
                 );
             }
