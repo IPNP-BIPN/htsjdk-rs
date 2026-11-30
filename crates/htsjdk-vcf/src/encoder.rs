@@ -22,6 +22,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::allele::Allele;
 use crate::header::{HeaderLine, VcfHeader};
@@ -53,6 +54,46 @@ pub enum EncodeError {
     Genotypes(crate::genotypes_context::GenotypeError),
 }
 
+/// The header's IDs, looked up for every INFO and FORMAT key of every record: a few dozen short
+/// ASCII keys, where SipHash's rounds were a fifth of encoding. FxHash's word step instead.
+/// shortcut: not collision-resistant; a header crafted to collide only slows its own encoding.
+type IdSet = HashSet<String, BuildHasherDefault<IdHasher>>;
+
+#[derive(Default)]
+struct IdHasher(u64);
+
+impl IdHasher {
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+impl Hasher for IdHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        let (words, rest) = bytes.as_chunks::<8>();
+        for word in words {
+            self.add(u64::from_le_bytes(*word));
+        }
+        if !rest.is_empty() {
+            // Byte by byte: a copy of a length known only here is a call to memmove.
+            let word = rest
+                .iter()
+                .rev()
+                .fold(0u64, |word, &byte| word << 8 | byte as u64);
+            self.add(word);
+        }
+    }
+
+    fn write_u8(&mut self, byte: u8) {
+        self.add(byte as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        // The table picks buckets from the low bits, which the multiply leaves weakest.
+        self.0.rotate_left(26)
+    }
+}
+
 /// What [`VcfEncoder`] looks up in its header for every record: the INFO, FORMAT and FILTER ids
 /// the header declares, and whether no sample is named twice. Collected once: the per-key checks
 /// used to scan every header line, `##contig` included, for every key of every record. It owns
@@ -60,9 +101,9 @@ pub enum EncodeError {
 /// ([`VcfEncoder::with_ids`]); it is that header's only.
 #[derive(Debug, Clone)]
 pub struct HeaderIds {
-    info_ids: HashSet<String>,
-    format_ids: HashSet<String>,
-    filter_ids: HashSet<String>,
+    info_ids: IdSet,
+    format_ids: IdSet,
+    filter_ids: IdSet,
     /// For [`VariantContext::genotype_in`].
     samples_unique: bool,
 }
@@ -70,7 +111,7 @@ pub struct HeaderIds {
 impl HeaderIds {
     pub fn new(header: &VcfHeader) -> Self {
         let (mut info_ids, mut format_ids, mut filter_ids) =
-            (HashSet::new(), HashSet::new(), HashSet::new());
+            (IdSet::default(), IdSet::default(), IdSet::default());
         // The same shapes [`VcfHeader::has_info_line`], `has_format_line` and `has_filter_line`
         // accept, both FILTER shapes included.
         for line in &header.lines {
@@ -348,58 +389,51 @@ impl<'a> VcfEncoder<'a> {
                 }
             };
 
-            let mut attrs: Vec<String> = Vec::with_capacity(keys.len());
+            // GT is written first wherever it sits in the keys, as `writeGtField` runs before the
+            // other fields are joined; the rest go straight into `out`, and the trailing missing
+            // ones `attrs` would have popped are cut off at the end.
+            if has_gt {
+                if !g.is_available() {
+                    return Err(EncodeError::UnavailableGenotype(sample.clone()));
+                }
+                write_gt_field(&allele_index, g, out)?;
+            }
+            let mut written = 0;
+            let mut keep = out.len();
             for field in keys {
                 if field == "GT" {
-                    if !g.is_available() {
-                        return Err(EncodeError::UnavailableGenotype(sample.clone()));
-                    }
-                    // GT is written straight to the output and never enters `attrs`, which is
-                    // why the separator logic below has to know whether GT was in the keys.
-                    write_gt_field(&allele_index, g, out)?;
                     continue;
                 }
-                let value = if field == "FT" {
-                    if g.is_filtered() {
-                        g.filters.clone().unwrap_or_default()
-                    } else {
-                        "PASS".to_string()
-                    }
-                } else if let Some(ints) = int_field(g, field) {
-                    match ints {
-                        None => ".".to_string(),
-                        Some(v) => v
-                            .iter()
-                            .map(|i| i.to_string())
-                            .collect::<Vec<_>>()
-                            .join(","),
-                    }
-                } else {
-                    match g.get(field) {
-                        Some(v) => match v.format() {
-                            Some(s) => s,
-                            None => continue,
-                        },
-                        // An absent extended attribute becomes the *string* ".", which then
-                        // goes through formatVCFField unchanged.
-                        None => ".".to_string(),
-                    }
-                };
-                attrs.push(value);
-            }
-
-            if !self.output_trailing_format_fields {
-                while attrs.last().is_some_and(|a| is_missing_value(a)) {
-                    attrs.pop();
-                }
-            }
-
-            for (i, a) in attrs.iter().enumerate() {
-                if i > 0 || has_gt {
+                let separator = out.len();
+                if written > 0 || has_gt {
                     out.push(':');
                 }
-                out.push_str(a);
+                let at = out.len();
+                if field == "FT" {
+                    out.push_str(if g.is_filtered() {
+                        g.filters.as_deref().unwrap_or_default()
+                    } else {
+                        "PASS"
+                    });
+                } else if !write_int_field(g, field, out) {
+                    match g.get(field) {
+                        Some(v) => {
+                            if !v.format_into(out) {
+                                out.truncate(separator);
+                                continue;
+                            }
+                        }
+                        // An absent extended attribute becomes the *string* ".", which then
+                        // goes through formatVCFField unchanged.
+                        None => out.push('.'),
+                    }
+                }
+                written += 1;
+                if self.output_trailing_format_fields || !is_missing_value(&out[at..]) {
+                    keep = out.len();
+                }
             }
+            out.truncate(keep);
         }
         Ok(())
     }
@@ -408,20 +442,39 @@ impl<'a> VcfEncoder<'a> {
 /// `VCFConstants.MAX_GENOTYPE_QUAL`.
 const MAX_GENOTYPE_QUAL: i32 = 99;
 
-/// The four fields `IntGenotypeFieldAccessors` handles, which bypass `formatVCFField` entirely.
-///
-/// The outer `Option` says whether this is one of those fields at all; the inner one says
-/// whether the sample has a value, since an accessor returning null prints `.`.
-fn int_field(g: &Genotype, field: &str) -> Option<Option<Vec<i32>>> {
-    match field {
-        // `GQAccessor`: `Math.min(g.getGQ(), VCFConstants.MAX_GENOTYPE_QUAL)`. The genotype keeps
-        // its real GQ, which annotations such as `GQ_MEAN` read; only the written text is capped.
-        "GQ" => Some(g.gq.map(|v| vec![v.min(MAX_GENOTYPE_QUAL)])),
-        "DP" => Some(g.dp.map(|v| vec![v])),
-        "AD" => Some(g.ad.clone()),
-        "PL" => Some(g.pl.clone()),
-        _ => None,
+/// The four fields `IntGenotypeFieldAccessors` handles, which bypass `formatVCFField` entirely,
+/// written to `out`: false, with nothing written, for any other field. A sample without a value
+/// prints `.`, since an accessor returning null does.
+fn write_int_field(g: &Genotype, field: &str, out: &mut String) -> bool {
+    use std::fmt::Write as _;
+    // `GQAccessor`: `Math.min(g.getGQ(), VCFConstants.MAX_GENOTYPE_QUAL)`. The genotype keeps
+    // its real GQ, which annotations such as `GQ_MEAN` read; only the written text is capped.
+    let one;
+    let ints: Option<&[i32]> = match field {
+        "GQ" => {
+            one = g.gq.map(|v| [v.min(MAX_GENOTYPE_QUAL)]);
+            one.as_ref().map(|v| &v[..])
+        }
+        "DP" => {
+            one = g.dp.map(|v| [v]);
+            one.as_ref().map(|v| &v[..])
+        }
+        "AD" => g.ad.as_deref(),
+        "PL" => g.pl.as_deref(),
+        _ => return false,
+    };
+    match ints {
+        None => out.push('.'),
+        Some(v) => {
+            for (i, n) in v.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                let _ = write!(out, "{n}");
+            }
+        }
     }
+    true
 }
 
 /// `buildAlleleStrings`: allele to its index in the record, with the no-call mapped to `.`.

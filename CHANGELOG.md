@@ -62,6 +62,10 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
   written from a stable sort of the borrowed attributes rather than a map of copied values, and
   decode moves its strings into the record. On the gnomAD chr20 rewrite above this is 6.6–6.8 s
   CPU and 94 G instructions, against 8.6–9.2 s and 116 G before; the output is unchanged.
+  Sample columns are written straight into the line rather than through a `String` per field,
+  and the header's ids hash with FxHash's word step rather than SipHash: encoding 100k records
+  of the 32-sample 1000 Genomes chr20 cohort eleven times drops from 15.2 G instructions to
+  12.3 G, the same bytes.
 
 - **Header lookups a caller can keep**: `record_parse::InfoTypes` now owns its ids, and the new
   `encoder::HeaderIds` holds what `VcfEncoder` looks up per record (`VcfEncoder::with_ids`).
@@ -108,7 +112,10 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
   instruction, load in bounds without a copy, keep their buffers between blocks and loop the hot
   path in place: the same bytes for 9.0 G fewer of 17.4 G instructions on 316 MB of NA12878 chr20
   BAM payload, one thread (0.80 s to 0.56-0.60 s user). The `table-crc32c` feature forces the
-  software CRC to check a CPU without the instruction.
+  software CRC to check a CPU without the instruction. A stream no longer clears its kept
+  buffers, which it writes before it reads, and resets only the hash buckets it reaches: on
+  gnomAD chr20 as text (309 MB) that is 8.64-8.74 G instructions to 8.50 G at level 1, the same
+  bytes. Against main, which allocated them zeroed per block, it is 18.9 G and 0.84 s CPU.
 
 - **The default BGZF deflater is libdeflate, as in htsjdk 5.0.0**: `Deflater::default()`, and so
   `BgzfWriter::new`/`with_level`, `BamWriter::new`, the BAM header block, gather, reheader and the
