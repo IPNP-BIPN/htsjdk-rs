@@ -548,6 +548,50 @@ impl Tags {
         }
     }
 
+    /// Each tag's name, type and value bytes, in the list's order, read from the block as it is:
+    /// for a caller that looks at each record's tags once. `None` when only the list can say that
+    /// order (a kept block with tags out of order or repeated, an `H`, an `F` array) and when the
+    /// list is made already.
+    pub fn in_block_order(&self) -> Option<Vec<(Tag, u8, &[u8])>> {
+        let state = self.state.load(Ordering::Acquire);
+        if state & MADE != 0 {
+            return None;
+        }
+        // SAFETY: nothing writes this cell through `&self`.
+        let block = unsafe { &*self.block.get() }.as_deref().unwrap_or_default();
+        let raw = state & RAW != 0;
+        let block = if raw {
+            &block[..block.len() - RAW_HASH_SIZE]
+        } else {
+            block
+        };
+        let mut tags = Vec::with_capacity(16);
+        let mut at = 0;
+        while at < block.len() {
+            let tag = Tag(i16::from_le_bytes([block[at], block[at + 1]]));
+            let ty = block[at + 2];
+            if raw && tags.last().is_some_and(|(last, _, _)| *last >= tag) {
+                return None;
+            }
+            at += 3;
+            let (width, used) = match ty {
+                b'Z' => {
+                    let end =
+                        nul_at(&block[at..]).expect("a block is kept only once it was walked");
+                    (end, end + 1)
+                }
+                b'H' => return None,
+                _ => {
+                    let width = canonical_value_width(block, at, ty)?;
+                    (width, width)
+                }
+            };
+            tags.push((tag, ty, &block[at..at + width]));
+            at += used;
+        }
+        Some(tags)
+    }
+
     /// [`Self::get`], leaving no list behind when none has been made.
     pub fn find(&self, tag: Tag) -> Option<Cow<'_, TagValue>> {
         match self.with_unread(|block, raw| find_in(block, raw, tag)) {
@@ -1232,6 +1276,18 @@ impl<'a> Cursor<'a> {
         self.at += end + 1;
         Ok(bytes)
     }
+}
+
+/// The value of type `ty` that `bytes`, as [`Tags::in_block_order`] gives them, hold.
+pub(crate) fn value_of(ty: u8, bytes: &[u8]) -> Option<TagValue> {
+    let mut cursor = Cursor { bytes, at: 0 };
+    let value = match ty {
+        b'B' => read_array(&mut cursor),
+        // The string's terminator is not among its bytes.
+        b'Z' | b'H' => return None,
+        _ => read_single_value(ty, &mut cursor),
+    };
+    value.ok()
 }
 
 /// `StringUtil.hexStringToBytes`, which `H` goes through.
