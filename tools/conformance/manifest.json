@@ -1735,6 +1735,11 @@
       "path": "crates/jmath/tests/data/jmath.csv.gz",
       "job": "pow-portability",
       "why": "Compared function by function against a corpus regenerated on real silicon, with per-function pass conditions from decision 0007, rather than by byte equality."
+    },
+    {
+      "path": "crates/jmath/tests/data/jmath.aarch64.csv.gz",
+      "job": "cargo test (jmath conformance::math_is_aarch64_java_math)",
+      "why": "arm64 Java 17's Math, the reference for jmath::math under decision 0052; made once on arm64 hardware by JMathDump.java (tools/jmath-conformance/README.md), which no CI runner here has, so it is checked by the unit test rather than regenerated."
     }
   ]
 }

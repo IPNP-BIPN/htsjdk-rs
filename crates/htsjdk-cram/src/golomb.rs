@@ -80,13 +80,13 @@ impl From<BitError> for GolombError {
 /// is inside the truncation here and outside it there. They agree on every `m` measured, and
 /// agreeing is not being the same function, so both are kept as written.
 fn ceiling(m: i32) -> i32 {
-    ((f64::from(m).ln() / std::f64::consts::LN_2) + 1.0) as i32
+    ((jmath::math::log(f64::from(m)) / jmath::math::log(2.0)) + 1.0) as i32
 }
 
 /// `Math.pow(2, ceiling) - m`, the threshold both widths are chosen by. Held as a double because
 /// that is what the reference compares against.
 fn threshold(ceiling: i32, m: i32) -> f64 {
-    2f64.powi(ceiling) - f64::from(m)
+    jmath::math::pow(2.0, f64::from(ceiling)) - f64::from(m)
 }
 
 /// `GolombIntegerCodec`: a unary quotient and a remainder at one of two widths.
