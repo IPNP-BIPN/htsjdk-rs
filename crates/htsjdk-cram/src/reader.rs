@@ -969,7 +969,16 @@ fn header_text(block: &[u8]) -> Result<String, CramError> {
     let text = block
         .get(4..4 + length.max(0) as usize)
         .ok_or(CramError::File(FileError::Truncated))?;
-    Ok(text.iter().map(|&b| b as char).collect())
+    Ok(latin1(text))
+}
+
+/// Bytes read a byte to a character, as `new String(bytes, ISO_8859_1)`; ASCII is copied whole.
+fn latin1(bytes: &[u8]) -> String {
+    if bytes.is_ascii() {
+        // ASCII is UTF-8 as it stands.
+        return String::from_utf8(bytes.to_vec()).unwrap();
+    }
+    bytes.iter().map(|&b| b as char).collect()
 }
 
 /// `Slice.validateReferenceBases`, for a single-reference slice whose reference is required.
@@ -1399,7 +1408,7 @@ fn tag_value(kind: u8, bytes: &[u8]) -> Result<TagValue, String> {
     Ok(match kind {
         b'Z' => {
             let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-            TagValue::Str(bytes[..end].iter().map(|&b| b as char).collect())
+            TagValue::Str(latin1(&bytes[..end]))
         }
         b'A' => TagValue::Char(*int(1)?.first().unwrap()),
         b'I' => {
