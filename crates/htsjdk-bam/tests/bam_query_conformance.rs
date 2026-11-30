@@ -125,6 +125,7 @@ fn every_query_answers_as_htsjdk_5_0_0() {
                 }
                 Op::Start(reference, start) => Ok(reader
                     .query_alignment_start(*reference, *start)
+                    .unwrap()
                     .map(|r| r.unwrap().read_name)
                     .collect()),
                 Op::Unmapped => Ok(reader

@@ -17,6 +17,7 @@ use std::io::{Read, Seek};
 
 use htsjdk_bgzf::BgzfReader;
 
+use crate::csi::CsiIndex;
 use crate::index::{BamIndex, Chunk};
 use crate::iterator_filter::{FilteringIteratorState, MultipleIntervalsFilter};
 use crate::query::{
@@ -30,12 +31,15 @@ use crate::record::BamRecord;
 pub enum QueryError {
     /// `QueryInterval.assertIntervalsOptimized`'s `IllegalArgumentException`, its message.
     NotOptimized(String),
+    /// What `CSIIndex`'s bin arithmetic throws, its message.
+    Csi(crate::csi::CsiError),
 }
 
 impl std::fmt::Display for QueryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             QueryError::NotOptimized(message) => f.write_str(message),
+            QueryError::Csi(error) => error.fmt(f),
         }
     }
 }
@@ -45,7 +49,7 @@ impl std::error::Error for QueryError {}
 /// A `.bam` opened with its index, as `SamReaderFactory.open(SamInputResource.of(bam).index(bai))`.
 pub struct IndexedBamReader<S: Read> {
     stream: BamStreamReader<BgzfReader<S>>,
-    index: BamIndex,
+    index: Index,
     /// `mFirstRecordPointer`.
     first_record: u64,
 }
@@ -53,6 +57,15 @@ pub struct IndexedBamReader<S: Read> {
 impl<S: Read + Seek> IndexedBamReader<S> {
     /// The header is read now; `index` is the parsed `.bai` ([`crate::index::read_bai`]).
     pub fn new(input: BgzfReader<S>, index: BamIndex) -> Result<Self, BamStreamError> {
+        Self::open(input, Index::Bai(index))
+    }
+
+    /// [`Self::new`] with a `.csi` ([`CsiIndex::read`]) for the index, as `CSIIndex` answers.
+    pub fn with_csi(input: BgzfReader<S>, index: CsiIndex) -> Result<Self, BamStreamError> {
+        Self::open(input, Index::Csi(index))
+    }
+
+    fn open(input: BgzfReader<S>, index: Index) -> Result<Self, BamStreamError> {
         let stream = BamStreamReader::new(input)?;
         let first_record = stream.input.virtual_pos();
         Ok(Self {
@@ -79,7 +92,7 @@ impl<S: Read + Seek> IndexedBamReader<S> {
         let mut chunks: Vec<Chunk> = Vec::new();
         for interval in intervals {
             if let Some(span) =
-                self.span_overlapping(interval.reference_index, interval.start, interval.end)
+                self.span_overlapping(interval.reference_index, interval.start, interval.end)?
             {
                 chunks.extend(span);
             }
@@ -105,43 +118,81 @@ impl<S: Read + Seek> IndexedBamReader<S> {
 
     /// `queryAlignmentStart`, by reference index: the records of that reference starting exactly
     /// at `start`. A name the header does not hold is htsjdk's empty iterator, the caller's to make.
-    pub fn query_alignment_start(&mut self, reference_index: i32, start: i32) -> BamQuery<'_, S> {
+    pub fn query_alignment_start(
+        &mut self,
+        reference_index: i32,
+        start: i32,
+    ) -> Result<BamQuery<'_, S>, QueryError> {
         let pointers = self
-            .span_overlapping(reference_index, start, 0)
+            .span_overlapping(reference_index, start, 0)?
             .map(|chunks| coordinates(&chunks));
-        BamQuery::bounded(
+        Ok(BamQuery::bounded(
             &mut self.stream,
             pointers,
             Filter::StartingAt {
                 reference_index,
                 start,
             },
-        )
+        ))
     }
 
-    /// `queryUnmapped`: from the last linear bin of the last reference that has one (or the
-    /// first record when none does), skipping placed records up to the first unplaced one.
+    /// `queryUnmapped`: from `getStartOfLastLinearBin` (or the first record when there is
+    /// none), skipping placed records up to the first unplaced one.
     pub fn query_unmapped(&mut self) -> BamQuery<'_, S> {
-        let start = self
-            .index
-            .references
-            .iter()
-            .filter_map(|reference| reference.linear_index.last())
-            .next_back()
-            .copied()
-            .unwrap_or(self.first_record);
+        let last = match &self.index {
+            // The last linear index entry of the last reference that has one.
+            Index::Bai(index) => index
+                .references
+                .iter()
+                .filter_map(|reference| reference.linear_index.last())
+                .next_back()
+                .map_or(-1, |&offset| offset as i64),
+            Index::Csi(index) => index.start_of_last_linear_bin(),
+        };
+        let start = if last == -1 {
+            self.first_record
+        } else {
+            last as u64
+        };
         BamQuery::unmapped(&mut self.stream, start)
     }
 
     /// `BAMIndex.getSpanOverlapping`: `None` for a reference the index does not hold or a region
     /// no bin answers.
-    fn span_overlapping(&self, reference_index: i32, start: i32, end: i32) -> Option<Vec<Chunk>> {
-        let reference = self
-            .index
-            .references
-            .get(usize::try_from(reference_index).ok()?)?;
-        chunks_overlapping(&reference.bins, &reference.linear_index, start, end)
+    fn span_overlapping(
+        &self,
+        reference_index: i32,
+        start: i32,
+        end: i32,
+    ) -> Result<Option<Vec<Chunk>>, QueryError> {
+        let Ok(at) = usize::try_from(reference_index) else {
+            return Ok(None);
+        };
+        match &self.index {
+            Index::Bai(index) => Ok(index.references.get(at).and_then(|reference| {
+                chunks_overlapping(&reference.bins, &reference.linear_index, start, end)
+            })),
+            // shortcut: the bin array is sized from the binary dictionary, where htsjdk takes the
+            // header's; the two differ only for a BAM whose text and binary dictionaries disagree.
+            Index::Csi(index) => index
+                .span_overlapping(
+                    reference_index,
+                    start,
+                    end,
+                    self.stream
+                        .header
+                        .binary_sequences
+                        .get(at)
+                        .map(|(_, len)| *len),
+                )
+                .map_err(QueryError::Csi),
+        }
     }
+}
+
+enum Index {
+    Bai(BamIndex),
+    Csi(CsiIndex),
 }
 
 /// `BAMFileSpan.toCoordinateArray`.

@@ -22,6 +22,7 @@ pub mod bin;
 pub mod build_index;
 pub mod cigar;
 pub mod coordinate;
+pub mod csi;
 pub mod downsampling;
 pub mod duplicate_scoring;
 pub mod fasta;

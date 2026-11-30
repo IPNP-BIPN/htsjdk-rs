@@ -540,6 +540,23 @@
       ]
     },
     {
+      "id": "bam-csi-query",
+      "title": "Indexed BAM queries through a CSI index",
+      "status": "oracle-backed",
+      "harness": "tools/bam-conformance",
+      "why": "CSIIndex is not a BAI with other parameters: there is no linear index, so a query's minimum offset is the l_offset of the lowest-level bin holding its start, else of a sibling to its left, else of a parent; the bins come from min_shift and depth; getStartOfLastLinearBin is the last bin's l_offset in the file, pseudo-bins included, so queryUnmapped on samtools' default CSI seeks to 0 and fails. htsjdk reads CSI and does not write it, so the dump queries a committed BAM through two CSIs samtools 1.25 wrote (min shift 14 and 10).",
+      "compare": {
+        "mode": "keyed"
+      },
+      "cases": [
+        {
+          "dump": "BamCsiQueryDump",
+          "golden": "crates/htsjdk-bam/tests/data/bam_csi_query.txt.gz",
+          "why": "From a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64, -Dsamjdk.use_libdeflate=false); CI re-derives it. The one refusal's message names the BAM's path, which the dump writes as <dir>."
+        }
+      ]
+    },
+    {
       "id": "sbi",
       "title": "SBIIndexWriter, whose two counters are different numbers",
       "status": "oracle-backed",

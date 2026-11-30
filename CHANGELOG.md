@@ -31,6 +31,14 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
   answers Java's 2785134 records at 2.6 s CPU against 3.7 s, 277 MB read against 348 MB, and
   7 MB peak RSS against 1.4 GB (`bam-query-bench`, `tools/benchmark/BamQueryBench.java`).
 
+- **CSI indexes for BAM queries**: `htsjdk_bam::csi::CsiIndex` reads a `.csi` as `CSIIndex` of
+  5.0.0 does, and `IndexedBamReader::with_csi` queries through it: the minimum offset from the
+  bins' `l_offset` rather than a linear index, bins from `min_shift` and depth, and
+  `queryUnmapped` from the last bin's `l_offset`. Like 5.0.0, that last makes `queryUnmapped`
+  fail on samtools' default CSI, whose pseudo-bin holds 0. `query_alignment_start` now returns a
+  `Result`, for the bin arithmetic's refusals. Oracle-backed by `bam-csi-query` (77 queries
+  through two CSIs samtools wrote). htsjdk 5.0.0 does not write CSI, so neither does the port.
+
 - **`BgzfReader::seek_virtual`, htsjdk 5.0.0's `BlockCompressedInputStream.seek`**, for any
   `Read + Seek`: a pointer into the held block moves within it, any other reads its block, and an
   offset at a block's end is accepted only before the end of the file or the terminator. Suite
