@@ -92,8 +92,32 @@ pub fn write_compressed_bases(read_bases: &[u8], out: &mut Vec<u8>) -> Result<()
 /// `.`, the decode table emits only upper case and `N`. Round-tripping a lowercase read
 /// through a BAM changes it, in htsjdk exactly as here.
 pub fn compressed_bases_to_bytes(length: usize, compressed: &[u8], offset: usize) -> Vec<u8> {
-    let packed = &compressed[offset..offset + length.div_ceil(2)];
     let mut out = vec![0u8; length];
+    unpack(
+        length,
+        &compressed[offset..offset + length.div_ceil(2)],
+        &mut out,
+    );
+    out
+}
+
+/// [`compressed_bases_to_bytes`] into `out`, replacing what it held and keeping its allocation.
+pub fn compressed_bases_into(length: usize, compressed: &[u8], offset: usize, out: &mut Vec<u8>) {
+    if out.capacity() < length {
+        // A fresh vector zeroed by the allocator: resizing an empty one costs more than the decode.
+        *out = vec![0u8; length];
+    } else {
+        out.clear();
+        out.resize(length, 0);
+    }
+    unpack(
+        length,
+        &compressed[offset..offset + length.div_ceil(2)],
+        out,
+    );
+}
+
+fn unpack(length: usize, packed: &[u8], out: &mut [u8]) {
     // A byte at a time, both its bases from one table: the nibble loop was a hot spot on every read.
     let (pairs, last) = out.as_chunks_mut::<2>();
     for (pair, &byte) in pairs.iter_mut().zip(packed) {
@@ -102,7 +126,6 @@ pub fn compressed_bases_to_bytes(length: usize, compressed: &[u8], offset: usize
     if let [last] = last {
         *last = NIBBLE_TO_BASE[(packed[length / 2] >> 4) as usize];
     }
-    out
 }
 
 /// Both bases of each packed byte, high nibble first.

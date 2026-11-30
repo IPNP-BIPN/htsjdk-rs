@@ -13,6 +13,14 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
 
 ### Added
 
+- **BAM records decoded into a record the caller keeps**: `BamStreamReader::read_into` hands out
+  the next record as the iterator does, look-ahead and failure placement included (suite
+  `bam-empty-block` runs both), decoding over the allocations of the record it is given through
+  `BamRecord::decode_into`; only the tags are allocated per record. Reading all of NA12878 chr20
+  (17.7M records, one thread) drops from 110.4 G instructions and 7.8-8.3 s CPU to 84.6 G and
+  6.9 s, 6.7 MB peak RSS either way; the records hash the same. mimalloc alone gives 86.1 G
+  and 7.2-7.3 s at 7.8 MB, and both together 79.3 G. The iterator is unchanged (111.2 G).
+
 - **CRAM reference, windowed and evicting**: `FastaReference` no longer keeps every sequence it
   has read. A reader moving forward reads aligned 1 Mi-base windows through the `.fai`, keeping
   32 Mi bases of them; a reader stepping back (an unsorted file) and a writer get whole
