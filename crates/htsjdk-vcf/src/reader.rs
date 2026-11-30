@@ -48,7 +48,7 @@ use crate::genotypes_context::GenotypesContext;
 use crate::header::{HeaderLine, VcfHeader};
 use crate::header_lines::{parse_meta_line, HeaderLineError};
 use crate::header_parse::{read_header_frame, InvalidHeader, VcfVersion};
-use crate::record_parse::{decode_line_with, InfoTypes, RecordError};
+use crate::record_parse::{decode_line_with, InfoTypes, RecordError, NUM_STANDARD_FIELDS};
 use crate::variant::{Value, VariantContext};
 
 /// What a whole-file read produced.
@@ -326,6 +326,8 @@ pub(crate) struct BodyDecoder<'h> {
     samples_were_already_sorted: bool,
     source: Option<std::sync::Arc<VcfGenotypeSource>>,
     shared_contig: Option<std::sync::Arc<str>>,
+    /// What a [`SiteRecord`] left undecoded needs to decode itself, made at the first one.
+    site_shared: Option<std::sync::Arc<SiteShared>>,
 }
 
 impl<'h> BodyDecoder<'h> {
@@ -353,20 +355,22 @@ impl<'h> BodyDecoder<'h> {
                 && !header.samples.is_empty())
             .then(|| VcfGenotypeSource::new(header.clone(), codec_version)),
             shared_contig: None,
+            site_shared: None,
         }
     }
 
     /// `decodeLine` then `parseVCFLine` on one data line; `None` for a `#` line.
     pub(crate) fn decode(&mut self, line: &str) -> Result<Option<VariantContext>, ReadError> {
-        Ok(self.decode_site(line, false)?.map(|site| site.variant))
+        Ok(self.decode_site(line, false)?.map(|(variant, _)| variant))
     }
 
-    /// [`Self::decode`], INFO kept as its text where `raw_info` asks and the text allows.
+    /// [`Self::decode`], INFO kept as its text where `raw_info` asks and the text allows, which
+    /// the second answer says.
     pub(crate) fn decode_site(
         &mut self,
         line: &str,
         raw_info: bool,
-    ) -> Result<Option<SiteRecord>, ReadError> {
+    ) -> Result<Option<(VariantContext, bool)>, ReadError> {
         let header = self.header;
         let decode = if raw_info {
             crate::record_parse::decode_line_raw_info
@@ -429,10 +433,42 @@ impl<'h> BodyDecoder<'h> {
                 }
             }
         }
-        Ok(Some(SiteRecord {
-            variant,
-            raw_info: decoded.raw_info,
-        }))
+        Ok(Some((variant, decoded.info_kept)))
+    }
+
+    /// `line` as a [`SiteRecord`] left undecoded, when [`crate::record_parse::raw_site`] proves
+    /// decoding it would refuse nothing and encoding it would give its site columns back, and its
+    /// genotypes would be deferred anyway; counted as the decode counts it.
+    fn raw_site(&mut self, line: &str) -> Option<SiteRecord> {
+        let samples = !self.header.samples.is_empty();
+        if samples && self.source.is_none() {
+            return None;
+        }
+        let expected = NUM_STANDARD_FIELDS + usize::from(samples);
+        let site =
+            crate::record_parse::raw_site(line, expected, &self.info_types, self.codec_version)?;
+        self.line_number += 1;
+        let shared = self.site_shared.get_or_insert_with(|| {
+            std::sync::Arc::new(SiteShared {
+                header: self.header.clone(),
+                info_types: self.info_types.clone(),
+                codec_version: self.codec_version,
+                samples: self.samples.clone(),
+                source: self.source.clone(),
+            })
+        });
+        Some(SiteRecord {
+            line: line.to_string(),
+            cols: site.cols,
+            info_kept: site.info_kept,
+            qual: site.qual,
+            start: site.start,
+            stop: site.stop,
+            variant: None,
+            filters: None,
+            puts: Vec::new(),
+            shared: Some(std::sync::Arc::clone(shared)),
+        })
     }
 
     /// A line passed over undecoded still counts, so later refusals name the lines they would.
@@ -545,26 +581,140 @@ impl<R: std::io::BufRead> VcfStreamReader<R> {
     }
 }
 
-/// A record whose INFO may still be the text it was read as, which is what
-/// [`VcfStreamReader::site_records`] yields.
+/// A record as [`VcfStreamReader::site_records`] yields it: the line, decoded only when asked.
 ///
-/// With `raw_info` set, `variant.attributes` starts empty and holds only what is put after the
-/// read; an encoder writes the text with those merged in, an attribute replacing the text's
-/// value for its key (and `Value::Bool(false)` removing it). Everything else in `variant`, the
-/// lazy genotypes included, is what [`VcfStreamReader::records`] would have given.
-#[derive(Debug, Clone, PartialEq)]
+/// A line the read proves (see `record_parse::raw_site`) is not decoded at all: its site is
+/// read from the text ([`Self::contig`], [`Self::start`], [`Self::stop`], [`Self::info_value`]),
+/// FILTER and INFO can be changed without decoding ([`Self::set_filters`], [`Self::put_info`]),
+/// and an encoder writes its columns as read. [`Self::variant`] decodes it, into what
+/// [`VcfStreamReader::records`] would have given, except that INFO stays text when re-encoding
+/// would give that text back: `attributes` then holds only what was put, which an encoder
+/// merges into the text by key (an attribute replacing the text's value, `Value::Bool(false)`
+/// removing it). Any other line is decoded at the read, as [`VcfStreamReader::records`] does.
+#[derive(Debug, Clone)]
 pub struct SiteRecord {
-    pub variant: VariantContext,
-    pub raw_info: Option<String>,
+    line: String,
+    /// Where each of the eight site columns ends in `line`.
+    cols: [u32; NUM_STANDARD_FIELDS],
+    info_kept: bool,
+    qual: crate::record_parse::QualText,
+    start: i64,
+    stop: i64,
+    variant: Option<VariantContext>,
+    /// FILTER set before the record was decoded.
+    filters: Option<Option<Vec<String>>>,
+    /// INFO put before the record was decoded.
+    puts: Vec<(String, Value)>,
+    shared: Option<std::sync::Arc<SiteShared>>,
+}
+
+/// What every undecoded [`SiteRecord`] of one reader shares to decode itself.
+#[derive(Debug)]
+pub(crate) struct SiteShared {
+    header: VcfHeader,
+    info_types: InfoTypes,
+    codec_version: VcfVersion,
+    samples: std::sync::Arc<[String]>,
+    source: Option<std::sync::Arc<VcfGenotypeSource>>,
 }
 
 impl SiteRecord {
+    /// A record decoded at the read.
+    fn decoded_at_read(line: &str, variant: VariantContext, info_kept: bool) -> Self {
+        let mut tokens = [""; NUM_STANDARD_FIELDS + 1];
+        // A decoded line has its eight columns; INFO is only read back when it was kept.
+        let count = crate::record_parse::split_into(line, '\t', &mut tokens, true);
+        let mut cols = [0u32; NUM_STANDARD_FIELDS];
+        for (end, column) in cols
+            .iter_mut()
+            .zip(&tokens[..count.min(NUM_STANDARD_FIELDS)])
+        {
+            *end = (column.as_ptr() as usize - line.as_ptr() as usize + column.len()) as u32;
+        }
+        SiteRecord {
+            line: line.to_string(),
+            cols,
+            info_kept,
+            qual: crate::record_parse::QualText::AsIs,
+            start: variant.start,
+            stop: variant.stop,
+            variant: Some(variant),
+            filters: None,
+            puts: Vec::new(),
+            shared: None,
+        }
+    }
+
+    fn column(&self, index: usize) -> &str {
+        let from = match index {
+            0 => 0,
+            _ => self.cols[index - 1] as usize + 1,
+        };
+        &self.line[from..self.cols[index] as usize]
+    }
+
+    pub(crate) fn line(&self) -> &str {
+        &self.line
+    }
+
+    pub(crate) fn cols(&self) -> &[u32; NUM_STANDARD_FIELDS] {
+        &self.cols
+    }
+
+    pub(crate) fn qual_text(&self) -> crate::record_parse::QualText {
+        self.qual
+    }
+
+    pub(crate) fn info_kept(&self) -> bool {
+        self.info_kept
+    }
+
+    pub(crate) fn puts(&self) -> &[(String, Value)] {
+        &self.puts
+    }
+
+    pub(crate) fn set_filters_value(&self) -> Option<&Option<Vec<String>>> {
+        self.filters.as_ref()
+    }
+
+    /// The decoded record, if something has decoded it.
+    pub fn decoded(&self) -> Option<&VariantContext> {
+        self.variant.as_ref()
+    }
+
+    /// INFO as text, when it was kept so.
+    pub(crate) fn kept_info(&self) -> Option<&str> {
+        self.info_kept.then(|| self.column(7))
+    }
+
+    /// CHROM.
+    pub fn contig(&self) -> &str {
+        match &self.variant {
+            Some(variant) => &variant.contig,
+            None => self.column(0),
+        }
+    }
+
+    /// POS.
+    pub fn start(&self) -> i64 {
+        self.variant.as_ref().map_or(self.start, |v| v.start)
+    }
+
+    /// The stop: `END` when INFO has one, else the last base of REF.
+    pub fn stop(&self) -> i64 {
+        self.variant.as_ref().map_or(self.stop, |v| v.stop)
+    }
+
     /// The value an INFO key has: put since the read, else in the text, else `None`.
     pub fn info_value(&self, key: &str) -> Option<Value> {
-        if let Some((_, value)) = self.variant.attributes.iter().rev().find(|(k, _)| k == key) {
+        let put = match &self.variant {
+            Some(variant) => &variant.attributes,
+            None => &self.puts,
+        };
+        if let Some((_, value)) = put.iter().rev().find(|(k, _)| k == key) {
             return (!matches!(value, Value::Bool(false))).then(|| value.clone());
         }
-        let raw = crate::record_parse::raw_info_value(self.raw_info.as_deref()?, key)?;
+        let raw = crate::record_parse::raw_info_value(self.kept_info()?, key)?;
         // A canonical text has no empty value, so "" is a bare key.
         Some(if raw.is_empty() {
             Value::Bool(true)
@@ -575,14 +725,72 @@ impl SiteRecord {
         })
     }
 
-    /// The record with its INFO decoded: what [`VcfStreamReader::records`] would have given, with
-    /// the attributes put since the read put on top.
-    pub fn into_variant(self) -> VariantContext {
-        let SiteRecord {
-            mut variant,
-            raw_info,
-        } = self;
-        if let Some(raw) = raw_info {
+    /// Sets FILTER, as `variant().filters = filters` does, without decoding the record.
+    pub fn set_filters(&mut self, filters: Option<Vec<String>>) {
+        match &mut self.variant {
+            Some(variant) => variant.filters = filters,
+            None => self.filters = Some(filters),
+        }
+    }
+
+    /// Puts an INFO attribute, as `parseInfo`'s map is put to, without decoding the record.
+    pub fn put_info(&mut self, key: &str, value: Value) {
+        let attributes = match &mut self.variant {
+            Some(variant) => &mut variant.attributes,
+            None => &mut self.puts,
+        };
+        crate::record_parse::put(attributes, key.to_string(), value);
+    }
+
+    /// The record, decoded now if it was not at the read.
+    pub fn variant(&mut self) -> &mut VariantContext {
+        if self.variant.is_none() {
+            let shared = self
+                .shared
+                .take()
+                .expect("an undecoded record keeps what decodes it");
+            let decoded = crate::record_parse::decode_line_raw_info(
+                &self.line,
+                &shared.header,
+                &shared.info_types,
+                0,
+                shared.codec_version,
+            )
+            .ok()
+            .flatten()
+            .expect("the read proved the line decodes");
+            let mut variant = decoded.variant;
+            if let Some(block) = decoded.genotype_block {
+                let source = shared
+                    .source
+                    .as_ref()
+                    .expect("a genotyped line is left undecoded only for a deferred source");
+                let parser = DeferredVcfGenotypes::on_shared_contig(
+                    source,
+                    variant.alleles.clone(),
+                    std::sync::Arc::from(variant.contig.as_str()),
+                    variant.start,
+                );
+                variant.genotypes =
+                    GenotypesContext::deferred_vcf(block, shared.samples.clone(), parser);
+            }
+            if let Some(filters) = self.filters.take() {
+                variant.filters = filters;
+            }
+            // The text left no attribute, so the puts are all there are.
+            variant.attributes = std::mem::take(&mut self.puts);
+            self.variant = Some(variant);
+        }
+        self.variant.as_mut().expect("decoded just above")
+    }
+
+    /// The record with its INFO decoded too: what [`VcfStreamReader::records`] would have given,
+    /// with whatever was set and put since the read on top.
+    pub fn into_variant(mut self) -> VariantContext {
+        self.variant();
+        let kept = self.info_kept.then(|| self.column(7).to_string());
+        let mut variant = self.variant.take().expect("decoded just above");
+        if let Some(raw) = kept {
             let added = std::mem::replace(
                 &mut variant.attributes,
                 crate::record_parse::raw_info_attributes(&raw),
@@ -609,7 +817,12 @@ impl<R: std::io::BufRead> Iterator for VcfSiteRecords<'_, R> {
     type Item = Result<SiteRecord, StreamError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.0.next_site(true)
+        self.0.next_site(true).map(|next| {
+            next.map(|next| match next {
+                Next::Site(site) => site,
+                Next::Variant(_) => unreachable!("sites are not asked for as records"),
+            })
+        })
     }
 }
 
@@ -639,13 +852,23 @@ impl<R: std::io::BufRead> Iterator for VcfRecords<'_, R> {
     type Item = Result<VariantContext, StreamError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.next_site(false)
-            .map(|site| site.map(|site| site.variant))
+        self.next_site(false).map(|next| {
+            next.map(|next| match next {
+                Next::Variant(variant) => variant,
+                Next::Site(_) => unreachable!("records are not asked for as sites"),
+            })
+        })
     }
 }
 
+/// What [`VcfRecords::next_site`] read: a record, or a site record when asked for those.
+enum Next {
+    Variant(VariantContext),
+    Site(SiteRecord),
+}
+
 impl<R: std::io::BufRead> VcfRecords<'_, R> {
-    fn next_site(&mut self, raw_info: bool) -> Option<Result<SiteRecord, StreamError>> {
+    fn next_site(&mut self, sites: bool) -> Option<Result<Next, StreamError>> {
         while !self.done {
             self.line.clear();
             match self.input.read_line(&mut self.line) {
@@ -660,11 +883,21 @@ impl<R: std::io::BufRead> VcfRecords<'_, R> {
                         self.body.skip();
                         continue;
                     }
-                    match self.body.decode_site(line, raw_info) {
-                        Ok(None) => continue,
-                        Ok(Some(site)) => {
+                    if sites {
+                        if let Some(site) = self.body.raw_site(line) {
                             self.body.advance(line);
-                            return Some(Ok(site));
+                            return Some(Ok(Next::Site(site)));
+                        }
+                    }
+                    match self.body.decode_site(line, sites) {
+                        Ok(None) => continue,
+                        Ok(Some((variant, info_kept))) => {
+                            self.body.advance(line);
+                            return Some(Ok(if sites {
+                                Next::Site(SiteRecord::decoded_at_read(line, variant, info_kept))
+                            } else {
+                                Next::Variant(variant)
+                            }));
                         }
                         Err(error) => {
                             self.done = true;

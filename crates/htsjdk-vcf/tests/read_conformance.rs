@@ -709,6 +709,59 @@ fn site_records_encode_as_records_do() {
         .chain(trip_cases())
         .map(|(label, text)| (label.to_string(), text))
         .collect();
+    // Site columns the encoder rewrites, or the codec refuses, each of which must leave the
+    // text path; and some it keeps.
+    let site_cases = [
+        "chr1\t100\t.\ta\tT\t50\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tt\t50\tPASS\tDP=1",
+        "chr1\t100\t.\tA\t.\t50\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tT,.\t50\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tT,T\t50\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tA\t50\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tT,*\t50\tPASS\tDP=1",
+        "chr1\t100\t.\tA\t<DEL>\t50\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tG]2:5]\t50\tPASS\tDP=1",
+        "chr1\t100\t.\tAC\tA\t50.0\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tT\t50.00\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tT\t50.25\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tT\t626.4\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tT\t0.0\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tT\t0.5\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tT\t9999999.9\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tT\t50.\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tT\t.5\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tT\t50.255\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tT\t050\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tT\t0\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tT\t0.05\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tT\t1e3\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tT\t-1\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tT\t12345678\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tT\t9999999.99\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tT\t.\tLowQual\tDP=1",
+        "chr1\t100\t.\tA\tT\t.\tb;a\tDP=1",
+        "chr1\t100\t.\tA\tT\t.\ta;a\tDP=1",
+        "chr1\t100\t.\tA\tT\t.\t0\tDP=1",
+        "chr1\t100\t.\tA\tT\t.\tLowQual;PASS\tDP=1",
+        "chr1\t100\t.\tA\tT\t.\ta;;b\tDP=1",
+        "chr1\t012\t.\tA\tT\t.\t.\tDP=1",
+        "chr1\t0\t.\tA\tT\t.\t.\tDP=1",
+        "chr1\t+5\t.\tA\tT\t.\t.\tDP=1",
+        "chr1\t100\trs1;rs2\tA\tT\t.\t.\t.",
+        "chr1\t100\t.\tACGT\tA\t.\t.\tEND=150",
+        "chr1\t100\t.\tACGT\tA\t.\t.\tEND=x",
+        "\tchr1\t100\t.\tA\tT\t.\t.\tDP=1",
+    ];
+    for (index, site) in site_cases.iter().enumerate() {
+        texts.push((
+            format!("site-{index}"),
+            samples("VCFv4.2", &format!("{site}\tGT:GQ\t0/1:30\t1|1:40\n")),
+        ));
+        texts.push((
+            format!("site-{index}-sites-only"),
+            sites("VCFv4.2", &format!("{site}\n")),
+        ));
+    }
     for (index, info) in info_cases.iter().enumerate() {
         for version in ["VCFv4.2", "VCFv4.3"] {
             texts.push((
@@ -729,6 +782,8 @@ fn site_records_encode_as_records_do() {
             let mut lazy = VcfStreamReader::new(text.as_bytes(), parsing).unwrap();
             let header = eager.header().clone();
             let encoder = VcfEncoder::new(&header);
+            let allowing = VcfEncoder::new(&header)
+                .with_missing_fields(htsjdk_vcf::encoder::MissingFields::Allow);
             let records: Vec<_> = eager.records().collect();
             let sites: Vec<_> = lazy.site_records().collect();
             assert_eq!(records.len(), sites.len(), "{label}");
@@ -741,8 +796,13 @@ fn site_records_encode_as_records_do() {
                     }
                     (a, b) => panic!("{label}: {a:?} against {b:?}"),
                 };
-                raw_seen += site.raw_info.is_some() as usize;
+                raw_seen += site.decoded().is_none() as usize;
                 assert_eq!(site.clone().into_variant(), record, "{label}");
+                assert_eq!(
+                    (site.contig(), site.start(), site.stop()),
+                    (record.contig.as_str(), record.start, record.stop),
+                    "{label}"
+                );
                 for (key, _) in &record.attributes {
                     assert_eq!(
                         site.info_value(key),
@@ -755,30 +815,39 @@ fn site_records_encode_as_records_do() {
                         "{label} {key}"
                     );
                 }
-                let (mut record, mut site) = (record, site);
-                for edit in 0..3 {
-                    if edit > 0 {
-                        // Edit both the same way: FILTER, a replaced key, a new key, a removal.
-                        let edits = [
-                            ("DP", Value::Int(7)),
-                            ("NOTE", Value::Str("n".into())),
-                            ("AF", Value::Bool(false)),
-                            ("XX", Value::Str("x".into())),
-                        ];
-                        let keep = if edit == 1 { 3 } else { 4 };
-                        for (key, value) in &edits[..keep] {
-                            put(&mut record.attributes, key, value.clone());
-                            put(&mut site.variant.attributes, key, value.clone());
-                        }
-                        record.filters = Some(vec!["LowQual".into()]);
-                        site.variant.filters = Some(vec!["LowQual".into()]);
+                for decode_first in [false, true] {
+                    let (mut record, mut site) = (record.clone(), site.clone());
+                    if decode_first {
+                        site.variant();
                     }
-                    let (mut a, mut b) = (String::new(), String::new());
-                    let ea = encoder.encode_into(&record, &mut a);
-                    let eb = encoder.encode_site_into(&site, &mut b);
-                    assert_eq!(ea, eb, "{label} edit {edit}");
-                    if ea.is_ok() {
-                        assert_eq!(a, b, "{label} edit {edit}");
+                    for edit in 0..3 {
+                        if edit > 0 {
+                            // Edit both the same way: FILTER, a replaced key, a new key, a removal.
+                            let edits = [
+                                ("DP", Value::Int(7)),
+                                ("NOTE", Value::Str("n".into())),
+                                ("AF", Value::Bool(false)),
+                                ("XX", Value::Str("x".into())),
+                            ];
+                            let keep = if edit == 1 { 3 } else { 4 };
+                            for (key, value) in &edits[..keep] {
+                                put(&mut record.attributes, key, value.clone());
+                                site.put_info(key, value.clone());
+                            }
+                            record.filters = Some(vec!["LowQual".into()]);
+                            site.set_filters(Some(vec!["LowQual".into()]));
+                        }
+                        // Refusing what the header lacks, and writing it anyway.
+                        for encoder in [&encoder, &allowing] {
+                            let (mut a, mut b) = (String::new(), String::new());
+                            let ea = encoder.encode_into(&record, &mut a);
+                            let eb = encoder.encode_site_into(&site, &mut b);
+                            assert_eq!(ea, eb, "{label} edit {edit}");
+                            if ea.is_ok() {
+                                assert_eq!(a, b, "{label} edit {edit}");
+                            }
+                        }
+                        assert_eq!(site.clone().into_variant(), record, "{label} edit {edit}");
                     }
                 }
             }
@@ -815,7 +884,7 @@ fn a_skipped_line_still_counts() {
     let kept: Vec<_> = reader
         .site_records()
         .skipping(|line| line.starts_with("chr1\tx") || line.starts_with("chr1\t300"))
-        .map(|r| r.map(|site| site.variant.start))
+        .map(|r| r.map(|site| site.start()))
         .collect();
     assert_eq!(kept.len(), 2);
     assert_eq!(kept[0].as_ref().unwrap(), &100);

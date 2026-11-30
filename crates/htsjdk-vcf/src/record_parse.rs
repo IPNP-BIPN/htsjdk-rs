@@ -95,9 +95,10 @@ pub struct DecodedRecord {
     /// `parts[8]` as the splitter produced it: every genotype column joined back with tabs. Left
     /// undecoded on purpose, since `LazyGenotypesContext` is its own slice.
     pub genotype_block: Option<String>,
-    /// The INFO column as written, when [`decode_line_raw_info`] found it in the one form that
-    /// decoding and re-encoding reproduces byte for byte; `variant.attributes` is then empty.
-    pub raw_info: Option<String>,
+    /// Whether [`decode_line_raw_info`] found INFO in the one form that decoding and re-encoding
+    /// reproduces byte for byte, and so left it as the line's text: `variant.attributes` is then
+    /// empty.
+    pub info_kept: bool,
 }
 
 /// `ParsingUtils.split(aString, tokens, delim, condenseTrailingTokens)`.
@@ -158,12 +159,7 @@ pub fn split_into<'t>(
     );
     let bytes = text.as_bytes();
     let needle = delimiter as u8;
-    let index_of = |from: usize| -> Option<usize> {
-        bytes[from..]
-            .iter()
-            .position(|&b| b == needle)
-            .map(|p| p + from)
-    };
+    let index_of = |from: usize| find_byte(bytes, from, needle);
 
     let mut count = 0usize;
     let mut start = 0usize;
@@ -210,6 +206,30 @@ pub fn split_into<'t>(
     }
 
     count
+}
+
+/// The first `needle` in `bytes` at or after `from`, eight bytes at a time: the columns of a line
+/// are short, too short for `memchr` to pay for its setup, and too many for a byte loop.
+pub(crate) fn find_byte(bytes: &[u8], from: usize, needle: u8) -> Option<usize> {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGHS: u64 = 0x8080_8080_8080_8080;
+    let splat = ONES * u64::from(needle);
+    let mut at = from;
+    while let Some(chunk) = bytes.get(at..at + 8) {
+        let word = u64::from_le_bytes(chunk.try_into().expect("eight bytes")) ^ splat;
+        // The lowest zero byte sets the lowest high bit; a borrow can set higher ones spuriously,
+        // never a lower one.
+        let zero = word.wrapping_sub(ONES) & !word & HIGHS;
+        if zero != 0 {
+            return Some(at + (zero.trailing_zeros() / 8) as usize);
+        }
+        at += 8;
+    }
+    bytes
+        .get(at..)?
+        .iter()
+        .position(|&b| b == needle)
+        .map(|p| p + at)
 }
 
 /// `VCFHeader.getColumnCount`.
@@ -379,8 +399,7 @@ fn parse_vcf_line(
     let canonical = keep_raw_info
         .then(|| canonical_info(parts[7], info_types, version))
         .flatten();
-    let raw_info = canonical.map(|_| parts[7].to_string());
-    let attributes = match raw_info {
+    let attributes = match canonical {
         Some(_) => Vec::new(),
         None => parse_info(parts[7], info_types, line_number, version)?,
     };
@@ -438,7 +457,7 @@ fn parse_vcf_line(
         genotype_block: parts
             .get(NUM_STANDARD_FIELDS)
             .map(|block| block.to_string()),
-        raw_info,
+        info_kept: canonical.is_some(),
     })
 }
 
@@ -493,6 +512,133 @@ fn canonical_info<'t>(
         }
     }
     Some(end)
+}
+
+/// What [`raw_site`] proved of a line: where its eight site columns end, and the site.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RawSite {
+    pub cols: [u32; NUM_STANDARD_FIELDS],
+    pub start: i64,
+    pub stop: i64,
+    /// INFO is not `.`: it is kept as text.
+    pub info_kept: bool,
+    pub qual: QualText,
+}
+
+/// How QUAL's text becomes what `formatQualValue` writes for it: as it is (`.`, `5`, `5.25`), with
+/// a `0` added (`5.2` is `5.20`), or cut at the point (`5.0` and `5.00` are `5`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QualText {
+    AsIs,
+    Pad,
+    Whole,
+}
+
+/// Whether the codec would decode `line` without refusing it and the encoder would write its
+/// eight site columns back exactly as they are, the decision picard-rs's raw-sites grammar made:
+/// POS digits with no leading zero; REF bases, ALT `.` or distinct bases other than REF, `*` or
+/// `<ID>`; QUAL `.` or as `%.2f` then the `.00` trim prints it; FILTER `.`, `PASS` or a sorted
+/// list; INFO `.` or [`raw_info_is_canonical`] with an integer END. `None` sends the line to the
+/// whole decode, which refuses it or rewrites a column.
+pub(crate) fn raw_site(
+    line: &str,
+    expected: usize,
+    info_types: &InfoTypes,
+    version: VcfVersion,
+) -> Option<RawSite> {
+    // A leading tab is skipped by the splitter, so CHROM would not start the line.
+    if line.starts_with(['\t', '#']) {
+        return None;
+    }
+    let mut tokens = [""; NUM_STANDARD_FIELDS + 1];
+    if split_into(line, '\t', &mut tokens[..expected], true) != expected {
+        return None;
+    }
+    let [_, pos, id, reference, alts, qual, filter, info, ..] = tokens;
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let plain = |text: &str| digits(text) && (text.len() == 1 || !text.starts_with('0'));
+    let bases = |text: &str| {
+        !text.is_empty()
+            && text
+                .bytes()
+                .all(|b| matches!(b, b'A' | b'C' | b'G' | b'T' | b'N'))
+    };
+    if !plain(pos) || pos.len() > 18 || id.is_empty() || !bases(reference) {
+        return None;
+    }
+    if alts != MISSING_VALUE {
+        for (index, alt) in alts.split(',').enumerate() {
+            let symbolic = alt.len() > 2
+                && alt.starts_with('<')
+                && alt.ends_with('>')
+                && !alt[1..alt.len() - 1].contains(['<', '>', '[', ']']);
+            if !(bases(alt) || alt == "*" || symbolic)
+                || alt == reference
+                || alts.split(',').take(index).any(|seen| seen == alt)
+            {
+                return None;
+            }
+        }
+    }
+    // QUAL with at most two decimals, below 1e7: `%.2f` of its value is the text with two
+    // decimals (`qual * 100` is within an ulp of an integer), and the `.00` trim follows.
+    let qual_text = if qual == MISSING_VALUE {
+        QualText::AsIs
+    } else {
+        let (whole, decimals) = qual.split_once('.').unwrap_or((qual, ""));
+        if !plain(whole)
+            || whole.len() > 7
+            || (qual.contains('.') && (decimals.len() > 2 || !digits(decimals)))
+        {
+            return None;
+        }
+        if !decimals.bytes().all(|b| b == b'0') {
+            if decimals.len() == 1 {
+                QualText::Pad
+            } else {
+                QualText::AsIs
+            }
+        } else if qual.contains('.') {
+            QualText::Whole
+        } else {
+            QualText::AsIs
+        }
+    };
+    if filter != MISSING_VALUE && filter != "PASS" {
+        let mut previous = "";
+        for (index, f) in filter.split(';').enumerate() {
+            if f.is_empty() || (index > 0 && f < previous) {
+                return None;
+            }
+            previous = f;
+        }
+        if filter == "0" {
+            return None;
+        }
+    }
+    let start: i64 = pos.parse().ok()?;
+    let (info_kept, end) = if info == MISSING_VALUE {
+        (false, None)
+    } else {
+        (true, canonical_info(info, info_types, version)?)
+    };
+    let stop = match end {
+        Some(end) => end.parse().ok()?,
+        None => start + reference.len() as i64 - 1,
+    };
+    let end_of =
+        |column: &str| (column.as_ptr() as usize - line.as_ptr() as usize + column.len()) as u32;
+    let mut cols = [0u32; NUM_STANDARD_FIELDS];
+    for (end, column) in cols.iter_mut().zip(&tokens) {
+        *end = end_of(column);
+    }
+    Some(RawSite {
+        cols,
+        start,
+        stop,
+        info_kept,
+        qual: qual_text,
+    })
 }
 
 /// The value text of `key` in a canonical INFO text: `""` for a bare key, `None` when absent.
@@ -795,6 +941,36 @@ fn bad_allele_bases_text(allele: &str) -> String {
             .to_string();
     }
     format!("unparsable vcf record with allele {allele}")
+}
+
+#[cfg(test)]
+mod find_byte_tests {
+    /// Eight at a time finds what one at a time finds, wherever the needle and the start fall.
+    #[test]
+    fn find_byte_is_position() {
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        for _ in 0..20_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let len = (state % 40) as usize;
+            let bytes: Vec<u8> = (0..len)
+                .map(|i| [b'\t', b'A', 0x89, 0x08, 0x0a, 0xff][((state >> (i % 50)) % 6) as usize])
+                .collect();
+            for from in 0..=len {
+                for needle in [b'\t', b'A', 0x89] {
+                    assert_eq!(
+                        super::find_byte(&bytes, from, needle),
+                        bytes[from..]
+                            .iter()
+                            .position(|&b| b == needle)
+                            .map(|p| p + from),
+                        "{bytes:?} {from} {needle}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
