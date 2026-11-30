@@ -63,6 +63,7 @@ static BASES: std::sync::LazyLock<[u8; BASES_ARRAY_LENGTH]> = std::sync::LazyLoc
 /// The bounds check is htsjdk's: a byte outside the table's range is **unequal to everything**,
 /// including to another out-of-range byte. That is the one case where two unknown bytes do not
 /// compare equal, and it turns on the table's length rather than on anything about bases.
+#[inline]
 pub fn bases_equal(lhs: u8, rhs: u8) -> bool {
     if lhs as usize >= BASES_ARRAY_LENGTH || rhs as usize >= BASES_ARRAY_LENGTH {
         return false;
@@ -312,6 +313,7 @@ pub fn bisulfite_bases_equal(negative_strand: bool, read: u8, reference: u8) -> 
 /// htsjdk wraps the whole loop in `try { } catch (Exception e)` and rethrows as `SAMException`,
 /// which turns an out-of-range reference into an error rather than a silent wrong answer. Here
 /// that is the slice index panicking, which has the same effect and the same cause.
+#[inline]
 pub fn count_mismatches(
     read_bases: &[u8],
     blocks: &[crate::alignment_block::AlignmentBlock],

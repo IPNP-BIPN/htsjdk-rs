@@ -20,6 +20,7 @@
 //! up with different numbers of colons. `isMissingValue` counts those two characters and
 //! compares to the length, which also makes the *empty string* a missing value.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 use crate::allele::Allele;
@@ -52,23 +53,22 @@ pub enum EncodeError {
     Genotypes(crate::genotypes_context::GenotypeError),
 }
 
-pub struct VcfEncoder<'a> {
-    header: &'a VcfHeader,
-    /// The INFO, FORMAT and FILTER ids the header declares, collected once: the per-key checks
-    /// used to scan every header line, `##contig` included, for every key of every record.
-    info_ids: HashSet<&'a str>,
-    format_ids: HashSet<&'a str>,
-    filter_ids: HashSet<&'a str>,
-    missing_fields: MissingFields,
-    /// `outputTrailingFormatFields`. htsjdk defaults it to false, i.e. trailing missing fields
-    /// *are* trimmed.
-    output_trailing_format_fields: bool,
-    /// Whether no sample is named twice, for [`VariantContext::genotype_in`].
+/// What [`VcfEncoder`] looks up in its header for every record: the INFO, FORMAT and FILTER ids
+/// the header declares, and whether no sample is named twice. Collected once: the per-key checks
+/// used to scan every header line, `##contig` included, for every key of every record. It owns
+/// its ids, so a caller can keep it beside the header it was built from
+/// ([`VcfEncoder::with_ids`]); it is that header's only.
+#[derive(Debug, Clone)]
+pub struct HeaderIds {
+    info_ids: HashSet<String>,
+    format_ids: HashSet<String>,
+    filter_ids: HashSet<String>,
+    /// For [`VariantContext::genotype_in`].
     samples_unique: bool,
 }
 
-impl<'a> VcfEncoder<'a> {
-    pub fn new(header: &'a VcfHeader) -> Self {
+impl HeaderIds {
+    pub fn new(header: &VcfHeader) -> Self {
         let (mut info_ids, mut format_ids, mut filter_ids) =
             (HashSet::new(), HashSet::new(), HashSet::new());
         // The same shapes [`VcfHeader::has_info_line`], `has_format_line` and `has_filter_line`
@@ -76,18 +76,18 @@ impl<'a> VcfEncoder<'a> {
         for line in &header.lines {
             match line {
                 HeaderLine::Compound { key, id, .. } if key == "INFO" => {
-                    info_ids.insert(id.as_str());
+                    info_ids.insert(id.clone());
                 }
                 HeaderLine::Compound { key, id, .. } if key == "FORMAT" => {
-                    format_ids.insert(id.as_str());
+                    format_ids.insert(id.clone());
                 }
                 HeaderLine::Filter { id, .. } => {
-                    filter_ids.insert(id.as_str());
+                    filter_ids.insert(id.clone());
                 }
                 HeaderLine::Structured { key, fields } if key == "FILTER" => {
                     for (name, value) in fields {
                         if name == "ID" {
-                            filter_ids.insert(value.as_str());
+                            filter_ids.insert(value.clone());
                         }
                     }
                 }
@@ -95,13 +95,42 @@ impl<'a> VcfEncoder<'a> {
             }
         }
         Self {
-            header,
             info_ids,
             format_ids,
             filter_ids,
+            samples_unique: names_are_unique(&header.samples),
+        }
+    }
+}
+
+pub struct VcfEncoder<'a> {
+    header: &'a VcfHeader,
+    ids: Cow<'a, HeaderIds>,
+    missing_fields: MissingFields,
+    /// `outputTrailingFormatFields`. htsjdk defaults it to false, i.e. trailing missing fields
+    /// *are* trimmed.
+    output_trailing_format_fields: bool,
+}
+
+impl<'a> VcfEncoder<'a> {
+    /// Collects the header's [`HeaderIds`], which costs about as much as encoding a record of a
+    /// header with hundreds of INFO lines: an encoder made per record should use
+    /// [`Self::with_ids`].
+    pub fn new(header: &'a VcfHeader) -> Self {
+        Self::encoder(header, Cow::Owned(HeaderIds::new(header)))
+    }
+
+    /// [`Self::new`] with `ids` collected from `header` by the caller, once for many encoders.
+    pub fn with_ids(header: &'a VcfHeader, ids: &'a HeaderIds) -> Self {
+        Self::encoder(header, Cow::Borrowed(ids))
+    }
+
+    fn encoder(header: &'a VcfHeader, ids: Cow<'a, HeaderIds>) -> Self {
+        Self {
+            header,
+            ids,
             missing_fields: MissingFields::default(),
             output_trailing_format_fields: false,
-            samples_unique: names_are_unique(&header.samples),
         }
     }
 
@@ -193,7 +222,7 @@ impl<'a> VcfEncoder<'a> {
         // strings.
         let mut info: BTreeMap<&str, String> = BTreeMap::new();
         for (key, value) in &vc.attributes {
-            self.check_header(self.info_ids.contains(key.as_str()), key, "INFO", vc)?;
+            self.check_header(self.ids.info_ids.contains(key.as_str()), key, "INFO", vc)?;
             if let Some(text) = value.format() {
                 info.insert(key.as_str(), text);
             }
@@ -220,7 +249,12 @@ impl<'a> VcfEncoder<'a> {
         let keys = vc.calc_vcf_genotype_keys(!self.header.samples.is_empty());
         if !keys.is_empty() {
             for key in &keys {
-                self.check_header(self.format_ids.contains(key.as_str()), key, "FORMAT", vc)?;
+                self.check_header(
+                    self.ids.format_ids.contains(key.as_str()),
+                    key,
+                    "FORMAT",
+                    vc,
+                )?;
             }
             out.push('\t');
             for (index, key) in keys.iter().enumerate() {
@@ -254,7 +288,7 @@ impl<'a> VcfEncoder<'a> {
                 .map(String::as_str)
                 .collect();
             for f in &filters {
-                self.check_header(self.filter_ids.contains(f), f, "FILTER", vc)?;
+                self.check_header(self.ids.filter_ids.contains(*f), f, "FILTER", vc)?;
             }
             filters.sort_unstable();
             for (index, f) in filters.iter().enumerate() {
@@ -322,7 +356,7 @@ impl<'a> VcfEncoder<'a> {
             let g = match vc.genotype_in(
                 &self.header.samples,
                 index,
-                self.samples_unique,
+                self.ids.samples_unique,
                 &mut aligned,
             ) {
                 Some(g) => g,

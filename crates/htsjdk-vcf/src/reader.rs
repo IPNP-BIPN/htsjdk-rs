@@ -316,7 +316,7 @@ pub(crate) struct BodyDecoder<'h> {
     header: &'h VcfHeader,
     codec_version: VcfVersion,
     line_number: usize,
-    info_types: InfoTypes<'h>,
+    info_types: InfoTypes,
     /// One allocation for the file's sample order, shared by every record's lazy context.
     samples: std::sync::Arc<[String]>,
     /// `VCFHeader.samplesWereAlreadySorted()`, `ParsingUtils.isSorted` over the sample names in

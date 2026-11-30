@@ -202,6 +202,10 @@ pub fn column_count(header: &VcfHeader) -> usize {
 ///
 /// `Ok(None)` is the header-line case: a line starting with `#` is skipped rather than refused,
 /// because the codec is handed lines by a reader that has already passed the header once.
+///
+/// This builds the header's [`InfoTypes`] on every call, which costs as much as decoding a line
+/// of a header with hundreds of INFO lines: for more than a few lines, build one [`InfoTypes`]
+/// and call [`decode_line_with`].
 pub fn decode_line(
     line: &str,
     header: &VcfHeader,
@@ -212,11 +216,13 @@ pub fn decode_line(
 }
 
 /// The declared type of every INFO id in a header, built once per file rather than looked up by
-/// scanning every header line for every INFO key of every record.
-pub struct InfoTypes<'h>(HashMap<&'h str, LineType>);
+/// scanning every header line for every INFO key of every record. It owns its ids, so a caller
+/// can keep it beside the header it was built from; it is that header's only.
+#[derive(Debug, Clone)]
+pub struct InfoTypes(HashMap<String, LineType>);
 
-impl<'h> InfoTypes<'h> {
-    pub fn new(header: &'h VcfHeader) -> Self {
+impl InfoTypes {
+    pub fn new(header: &VcfHeader) -> Self {
         let mut types = HashMap::new();
         for line in &header.lines {
             if let HeaderLine::Compound {
@@ -225,7 +231,7 @@ impl<'h> InfoTypes<'h> {
             {
                 // The FIRST declaration of a repeated id wins, as the scan it replaces did.
                 if key == "INFO" {
-                    types.entry(id.as_str()).or_insert(*line_type);
+                    types.entry(id.clone()).or_insert(*line_type);
                 }
             }
         }

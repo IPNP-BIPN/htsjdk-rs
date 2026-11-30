@@ -31,6 +31,13 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
   answers Java's 2785134 records at 2.6 s CPU against 3.7 s, 277 MB read against 348 MB, and
   7 MB peak RSS against 1.4 GB (`bam-query-bench`, `tools/benchmark/BamQueryBench.java`).
 
+- **Header lookups a caller can keep**: `record_parse::InfoTypes` now owns its ids, and the new
+  `encoder::HeaderIds` holds what `VcfEncoder` looks up per record (`VcfEncoder::with_ids`).
+  Both can sit beside their header in a caller's struct, so `decode_line` and
+  `VcfEncoder::new` need not rebuild them for every line: on gnomAD chr20, decoding and
+  re-encoding 100k records takes 0.11 s CPU against 1.0 s (7 MB peak RSS either way).
+  `sequence::bases_equal` and `count_mismatches` are `#[inline]` for callers in other crates.
+
 - **CSI indexes for BAM queries**: `htsjdk_bam::csi::CsiIndex` reads a `.csi` as `CSIIndex` of
   5.0.0 does, and `IndexedBamReader::with_csi` queries through it: the minimum offset from the
   bins' `l_offset` rather than a linear index, bins from `min_shift` and depth, and
