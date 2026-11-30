@@ -312,7 +312,7 @@ pub fn read_vcf_with(text: &str, parsing: GenotypeParsing) -> Result<VcfFile, Re
 /// The codec's state between data lines: the counter, the deferred-genotype source and what every
 /// record shares. [`read_vcf_with`] and [`VcfStreamReader`] both drive it, line by line, so the two
 /// read the same records.
-struct BodyDecoder<'h> {
+pub(crate) struct BodyDecoder<'h> {
     header: &'h VcfHeader,
     codec_version: VcfVersion,
     line_number: usize,
@@ -329,7 +329,7 @@ struct BodyDecoder<'h> {
 }
 
 impl<'h> BodyDecoder<'h> {
-    fn new(
+    pub(crate) fn new(
         header: &'h VcfHeader,
         codec_version: VcfVersion,
         line_number: usize,
@@ -353,7 +353,7 @@ impl<'h> BodyDecoder<'h> {
     }
 
     /// `decodeLine` then `parseVCFLine` on one data line; `None` for a `#` line.
-    fn decode(&mut self, line: &str) -> Result<Option<VariantContext>, ReadError> {
+    pub(crate) fn decode(&mut self, line: &str) -> Result<Option<VariantContext>, ReadError> {
         let header = self.header;
         let decoded = match decode_line_with(
             line,
@@ -415,7 +415,7 @@ impl<'h> BodyDecoder<'h> {
     }
 
     /// The codec has decoded `line`: what a deferred parse from now on names.
-    fn advance(&self, line: &str) {
+    pub(crate) fn advance(&self, line: &str) {
         if let Some(source) = &self.source {
             source.advance(self.line_number, line);
         }
@@ -483,6 +483,11 @@ impl<R: std::io::BufRead> VcfStreamReader<R> {
     /// [`VcfFile::codec_version`].
     pub fn codec_version(&self) -> VcfVersion {
         self.codec_version
+    }
+
+    /// The codec's line counter once the header is read.
+    pub(crate) fn line_number(&self) -> usize {
+        self.line_number
     }
 
     /// [`VcfFile::header_version`].

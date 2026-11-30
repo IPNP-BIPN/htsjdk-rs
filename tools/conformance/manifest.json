@@ -604,6 +604,27 @@
       ]
     },
     {
+      "id": "tabix-query",
+      "title": "Tabix queries: TabixReader lines and TabixFeatureReader VCF records",
+      "status": "oracle-backed",
+      "harness": "tools/tabix-conformance",
+      "why": "TabixReader is the C tabix's query rather than BAMFileSpan's: chunks below the linear index's minimum dropped, contained chunks dropped, overlaps cut, chunks in one block merged; a line's interval from its preset (REF's length or an INFO END= found only at the start or after a ';', BED's end column); the iteration stopping at the first line on another contig or past the end. TabixFeatureReader then filters again by the decoded record. The dump writes a VCF and a BED with their .tbi and answers 88 line queries and 8 VCF queries.",
+      "compare": {
+        "mode": "keyed",
+        "skip_kinds": [
+          "file"
+        ],
+        "$why": "The file rows are the data and index the queries run on, BGZF by the JVM's zlib, which may differ between this laptop and the container; the query rows do not depend on them, and the port is tested on the committed files."
+      },
+      "cases": [
+        {
+          "dump": "TabixQueryDump",
+          "golden": "crates/htsjdk-tribble/tests/data/tabix_query.txt.gz",
+          "why": "From a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64, -Dsamjdk.use_libdeflate=false); CI re-derives it."
+        }
+      ]
+    },
+    {
       "id": "textual-index",
       "title": "TextualBAMIndexWriter, whose spacing is not uniform",
       "status": "oracle-backed",

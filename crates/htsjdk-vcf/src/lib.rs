@@ -22,6 +22,7 @@ pub mod merge;
 pub mod reader;
 pub mod record_parse;
 pub mod standard_header_lines;
+pub mod tabix_query;
 pub mod text_transformer;
 pub mod variant;
 pub mod vcf_file;

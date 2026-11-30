@@ -13,6 +13,15 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
 
 ### Added
 
+- **Tabix queries**: `htsjdk_tribble::tabix_reader::TabixReader` ports 5.0.0's `TabixReader`. It
+  reads a `.tbi`, builds the C tabix chunk list, finds each line's interval by preset and takes a
+  query by tid, region string or name. `htsjdk_vcf::tabix_query::VcfTabixReader` is
+  `TabixFeatureReader.query` over a `.vcf.gz`: TabixReader's lines, the codec, then its record
+  filter. Oracle-backed by `tabix-query` (88 line queries over a VCF and a BED, refusals
+  included, and 8 VCF record queries). On gnomAD chr20 (1000 queries of 10 kb) it answers Java's
+  878450 records at 1.45 s CPU against 2.9 s, with 10 MB peak RSS against 1.3 GB
+  (`vcf-query-bench`, `tools/benchmark/VcfQueryBench.java`).
+
 - **Indexed BAM queries end to end**: `IndexedBamReader` answers `query` (overlapping or
   contained, several intervals), `queryAlignmentStart` and `queryUnmapped` as `BAMFileReader` of
   5.0.0 does. It seeks with `BgzfReader::seek_virtual` to each merged chunk and reads records
