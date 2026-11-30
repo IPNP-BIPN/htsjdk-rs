@@ -548,6 +548,50 @@ impl Tags {
         }
     }
 
+    /// Each tag's name, type and value bytes, in the list's order, read from the block as it is:
+    /// for a caller that looks at each record's tags once. `None` when only the list can say that
+    /// order (a kept block with tags out of order or repeated, an `H`, an `F` array) and when the
+    /// list is made already.
+    pub fn in_block_order(&self) -> Option<Vec<(Tag, u8, &[u8])>> {
+        let state = self.state.load(Ordering::Acquire);
+        if state & MADE != 0 {
+            return None;
+        }
+        // SAFETY: nothing writes this cell through `&self`.
+        let block = unsafe { &*self.block.get() }.as_deref().unwrap_or_default();
+        let raw = state & RAW != 0;
+        let block = if raw {
+            &block[..block.len() - RAW_HASH_SIZE]
+        } else {
+            block
+        };
+        let mut tags = Vec::with_capacity(16);
+        let mut at = 0;
+        while at < block.len() {
+            let tag = Tag(i16::from_le_bytes([block[at], block[at + 1]]));
+            let ty = block[at + 2];
+            if raw && tags.last().is_some_and(|(last, _, _)| *last >= tag) {
+                return None;
+            }
+            at += 3;
+            let (width, used) = match ty {
+                b'Z' => {
+                    let end =
+                        nul_at(&block[at..]).expect("a block is kept only once it was walked");
+                    (end, end + 1)
+                }
+                b'H' => return None,
+                _ => {
+                    let width = canonical_value_width(block, at, ty)?;
+                    (width, width)
+                }
+            };
+            tags.push((tag, ty, &block[at..at + width]));
+            at += used;
+        }
+        Some(tags)
+    }
+
     /// [`Self::get`], leaving no list behind when none has been made.
     pub fn find(&self, tag: Tag) -> Option<Cow<'_, TagValue>> {
         match self.with_unread(|block, raw| find_in(block, raw, tag)) {
@@ -610,11 +654,66 @@ impl Tags {
     /// `SAMBinaryTagAndValue.insert`: sorted insert, replacing on an equal tag. Like
     /// `setAttribute`, it makes the record stale whatever the value: the block read is dropped.
     pub fn insert(&mut self, tag: Tag, value: TagValue) {
+        let Some(value) = self.insert_in_block(tag, value) else {
+            return;
+        };
         let entries = self.entries_mut();
         match entries.binary_search_by_key(&tag, |(t, _)| *t) {
             Ok(i) => entries[i] = (tag, value),
             Err(i) => entries.insert(i, (tag, value)),
         }
+    }
+
+    /// What a change does first to a kept, non-canonical block, which it makes stale: the
+    /// canonical block its list writes, when [`canonicalized`] can say so without the list.
+    fn settle_raw(&mut self) {
+        if *self.state.get_mut() & (MADE | RAW) != RAW {
+            return;
+        }
+        let canonical = self.raw_parts().and_then(|(tags, _)| canonicalized(tags));
+        if let Some((block, count)) = canonical {
+            *self = Self::from_block(Some(block.into_boxed_slice()), count);
+        }
+    }
+
+    /// [`Self::insert`] into a canonical block that no list has been made of: the tag's bytes
+    /// spliced in where the list would write them, so the block stays canonical and unparsed, as
+    /// the list it reads back as is the list `insert` would have made. `value` comes back where
+    /// that cannot be vouched for: a list is held, the block is not canonical, or the tag's bytes
+    /// do not read back as `value` (a NaN, a string beyond Latin-1).
+    fn insert_in_block(&mut self, tag: Tag, value: TagValue) -> Option<TagValue> {
+        self.settle_raw();
+        let state = *self.state.get_mut();
+        // An empty list is built by inserting, which is no place for a block per tag.
+        if state & (MADE | RAW) != 0 || self.block.get_mut().is_none() {
+            return Some(value);
+        }
+        let mut piece = Vec::new();
+        let round_trips = write_tag(&mut piece, tag, &value).is_ok()
+            && canonical_tag_count(&piece) == Some(1)
+            && decode_canonical(&piece, 1)[0].1 == value;
+        if !round_trips {
+            return Some(value);
+        }
+        let block = self.block.get_mut().as_deref().expect("checked above");
+        let vouched = "a block is kept only once it was walked";
+        let mut at = 0;
+        let width =
+            |at: usize| 3 + canonical_value_width(block, at + 3, block[at + 2]).expect(vouched);
+        while at < block.len() && Tag(i16::from_le_bytes([block[at], block[at + 1]])) < tag {
+            at += width(at);
+        }
+        let replaced =
+            at < block.len() && Tag(i16::from_le_bytes([block[at], block[at + 1]])) == tag;
+        let end = if replaced { at + width(at) } else { at };
+        // The count the state carries, zero for one too big to carry, which stays unknown.
+        let count = match (state >> COUNT_SHIFT) as usize {
+            0 => 0,
+            count => count + usize::from(!replaced),
+        };
+        let spliced = [&block[..at], &piece, &block[end..]].concat();
+        *self = Self::from_block(Some(spliced.into_boxed_slice()), count);
+        None
     }
 
     pub fn get(&self, tag: Tag) -> Option<&TagValue> {
@@ -623,6 +722,11 @@ impl Tags {
 
     /// `SAMRecord.setAttribute(tag, null)`: drop the tag if present.
     pub fn remove(&mut self, tag: Tag) {
+        self.settle_raw();
+        // A canonical block without the tag is what removing it leaves: no list need be made.
+        if *self.state.get_mut() & (MADE | RAW) == 0 && !self.contains(tag) {
+            return;
+        }
         let entries = self.entries_mut();
         if let Ok(i) = entries.binary_search_by_key(&tag, |(t, _)| *t) {
             entries.remove(i);
@@ -935,6 +1039,53 @@ fn locate(block: &[u8], raw: bool, wanted: Tag) -> Option<(u8, usize)> {
     found
 }
 
+/// The block that the list of a `raw` one, which [`walk_checked`] went over, writes, and how many
+/// tags it holds: each integer rewritten in the type `getIntegerType` picks, everything else as it
+/// was. `None` where that takes the list to answer: tags out of order or repeated, an `H`, an `F`
+/// array.
+fn canonicalized(raw: &[u8]) -> Option<(Vec<u8>, usize)> {
+    let mut out = Vec::with_capacity(raw.len());
+    let (mut at, mut count, mut previous) = (0, 0, None);
+    while at < raw.len() {
+        let head: [u8; 3] = raw.get(at..at + 3)?.try_into().expect("three");
+        let tag = Tag(i16::from_le_bytes([head[0], head[1]]));
+        if previous.is_some_and(|p| p >= tag) {
+            return None;
+        }
+        previous = Some(tag);
+        at += 3;
+        let word = |width: usize| -> Option<u32> {
+            let mut word = [0u8; 4];
+            word[..width].copy_from_slice(raw.get(at..at + width)?);
+            Some(u32::from_le_bytes(word))
+        };
+        let int = match head[2] {
+            b'c' => Some((i64::from(word(1)? as u8 as i8), 1)),
+            b'C' => Some((i64::from(word(1)?), 1)),
+            b's' => Some((i64::from(word(2)? as u16 as i16), 2)),
+            b'S' => Some((i64::from(word(2)?), 2)),
+            b'i' => Some((i64::from(word(4)? as i32), 4)),
+            b'I' => Some((i64::from(word(4)?), 4)),
+            _ => None,
+        };
+        match int {
+            Some((value, width)) => {
+                write_tag(&mut out, tag, &TagValue::Int(value)).ok()?;
+                at += width;
+            }
+            None => {
+                let width = canonical_value_width(raw, at, head[2])?;
+                out.extend_from_slice(&head);
+                out.extend_from_slice(raw.get(at..at + width)?);
+                at += width;
+            }
+        }
+        count += 1;
+    }
+    debug_assert_eq!(canonical_tag_count(&out), Some(count));
+    Some((out, count))
+}
+
 /// The type of one tag in a block [`canonical_tag_count`] vouched for, and where its value starts.
 fn locate_in_canonical(block: &[u8], wanted: Tag) -> Option<(u8, usize)> {
     let mut at = 0;
@@ -1125,6 +1276,18 @@ impl<'a> Cursor<'a> {
         self.at += end + 1;
         Ok(bytes)
     }
+}
+
+/// The value of type `ty` that `bytes`, as [`Tags::in_block_order`] gives them, hold.
+pub(crate) fn value_of(ty: u8, bytes: &[u8]) -> Option<TagValue> {
+    let mut cursor = Cursor { bytes, at: 0 };
+    let value = match ty {
+        b'B' => read_array(&mut cursor),
+        // The string's terminator is not among its bytes.
+        b'Z' | b'H' => return None,
+        _ => read_single_value(ty, &mut cursor),
+    };
+    value.ok()
 }
 
 /// `StringUtil.hexStringToBytes`, which `H` goes through.
@@ -1796,6 +1959,84 @@ mod tests {
             order.iter().position(|s| s == "AZ").unwrap(),
         );
         assert!(za < az);
+    }
+
+    /// Inserting into a block read, unparsed, gives the list and the bytes inserting into the list
+    /// gives, wherever the tag lands, and keeps the block unparsed when the value round-trips.
+    #[test]
+    fn inserting_into_a_canonical_block_is_inserting_into_its_list() {
+        let mut list = Tags::new();
+        list.insert(t("MC"), TagValue::Str("150M".into()));
+        list.insert(t("MD"), TagValue::Str("6G5".into()));
+        list.insert(t("NM"), TagValue::Int(1));
+        list.insert(t("AS"), TagValue::Int(-300));
+        let mut bytes = Vec::new();
+        list.write(&mut bytes).unwrap();
+        let inserts = [
+            (t("PG"), TagValue::Str("MarkDuplicates".into()), true),
+            (t("AA"), TagValue::Int(7), true),
+            (t("ZZ"), TagValue::Char(b'x'), true),
+            (t("NM"), TagValue::Int(70_000), true),
+            (t("MD"), TagValue::Str("150".into()), true),
+            (t("XF"), TagValue::Float(f32::NAN), false),
+            (t("XS"), TagValue::Str("\u{263a}".into()), false),
+        ];
+        for (tag, value, stays_unparsed) in inserts {
+            let mut slow = list.clone();
+            slow.insert(tag, value.clone());
+            let mut fast = Tags::read_lazily(&bytes, &[]).unwrap();
+            assert!(fast.with_block(|_| ()).is_some(), "read as a block");
+            fast.insert(tag, value.clone());
+            assert_eq!(
+                fast.with_block(|_| ()).is_some(),
+                stays_unparsed,
+                "{tag:?} {value:?}"
+            );
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            fast.write(&mut a).unwrap();
+            slow.write(&mut b).unwrap();
+            assert_eq!(a, b, "{tag:?} {value:?}");
+            if stays_unparsed {
+                assert_eq!(fast, slow, "{tag:?}");
+                assert_eq!(fast.len(), slow.len());
+            }
+        }
+        // A block as aligners write it, integers wider than they need: the change makes it stale,
+        // and what is written is the list's, whether or not the list is made to write it.
+        let mut wide = Vec::new();
+        for (name, ty, value) in [
+            (b"MC", b'Z', &b"150M\0"[..]),
+            (b"NM", b'i', &6i32.to_le_bytes()[..]),
+            (b"AS", b's', &(-3i16).to_le_bytes()[..]),
+            (b"XS", b'I', &u32::MAX.to_le_bytes()[..]),
+        ] {
+            wide.extend_from_slice(name);
+            wide.push(ty);
+            wide.extend_from_slice(value);
+        }
+        for (tag, value) in [
+            (t("PG"), TagValue::Str("x".into())),
+            (t("NM"), TagValue::Int(1)),
+        ] {
+            let mut fast = Tags::read_lazily(&wide, b"prefix").unwrap();
+            assert!(fast.holds_raw());
+            fast.insert(tag, value.clone());
+            assert!(!fast.holds_raw() && fast.with_block(|_| ()).is_some());
+            let mut slow = Tags::read(&wide).unwrap();
+            slow.insert(tag, value);
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            fast.write(&mut a).unwrap();
+            slow.write(&mut b).unwrap();
+            assert_eq!(a, b);
+            assert_eq!(fast, slow);
+        }
+        // Removing a tag the block does not hold leaves it as read.
+        let mut fast = Tags::read_lazily(&bytes, &[]).unwrap();
+        fast.remove(t("DT"));
+        assert!(fast.with_block(|_| ()).is_some());
+        fast.remove(t("MD"));
+        assert_eq!(fast.get(t("MD")), None);
+        assert_eq!(fast.len(), 3);
     }
 
     #[test]
