@@ -27,7 +27,7 @@ const T_MASK: u8 = 8;
 const BASES_ARRAY_LENGTH: usize = 127;
 
 /// The static `bases` table, built exactly as htsjdk's static block builds it.
-fn bases_table() -> [u8; BASES_ARRAY_LENGTH] {
+const fn bases_table() -> [u8; BASES_ARRAY_LENGTH] {
     let mut t = [0u8; BASES_ARRAY_LENGTH];
     t[b'A' as usize] = A_MASK;
     t[b'C' as usize] = C_MASK;
@@ -56,13 +56,15 @@ fn bases_table() -> [u8; BASES_ARRAY_LENGTH] {
     t
 }
 
-static BASES: std::sync::LazyLock<[u8; BASES_ARRAY_LENGTH]> = std::sync::LazyLock::new(bases_table);
+// Built at compile time: a lazy table is a check of its initialisation on every comparison.
+static BASES: [u8; BASES_ARRAY_LENGTH] = bases_table();
 
 /// `SequenceUtil.basesEqual(lhs, rhs)`.
 ///
 /// The bounds check is htsjdk's: a byte outside the table's range is **unequal to everything**,
 /// including to another out-of-range byte. That is the one case where two unknown bytes do not
 /// compare equal, and it turns on the table's length rather than on anything about bases.
+#[inline]
 pub fn bases_equal(lhs: u8, rhs: u8) -> bool {
     if lhs as usize >= BASES_ARRAY_LENGTH || rhs as usize >= BASES_ARRAY_LENGTH {
         return false;

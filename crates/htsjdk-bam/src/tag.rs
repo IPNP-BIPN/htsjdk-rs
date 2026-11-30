@@ -1802,7 +1802,11 @@ mod tests {
                 };
             }
             let slice = &bytes[..len];
-            assert_eq!(nul_at(slice), slice.iter().position(|&b| b == 0), "{slice:?}");
+            assert_eq!(
+                nul_at(slice),
+                slice.iter().position(|&b| b == 0),
+                "{slice:?}"
+            );
         }
     }
 
