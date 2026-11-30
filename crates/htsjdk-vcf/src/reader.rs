@@ -48,7 +48,7 @@ use crate::genotypes_context::GenotypesContext;
 use crate::header::{HeaderLine, VcfHeader};
 use crate::header_lines::{parse_meta_line, HeaderLineError};
 use crate::header_parse::{read_header_frame, InvalidHeader, VcfVersion};
-use crate::record_parse::{decode_line, RecordError};
+use crate::record_parse::{decode_line_with, InfoTypes, RecordError};
 use crate::variant::VariantContext;
 
 /// What a whole-file read produced.
@@ -287,8 +287,10 @@ pub fn read_vcf_with(text: &str, parsing: GenotypeParsing) -> Result<VcfFile, Re
         .then(|| VcfGenotypeSource::new(header.clone(), codec_version));
     let mut last = None;
     let mut shared_contig: Option<std::sync::Arc<str>> = None;
+    let info_types = InfoTypes::new(&header);
     for line in text.lines().skip(line_number) {
-        let decoded = match decode_line(line, &header, line_number, codec_version) {
+        let decoded = match decode_line_with(line, &header, &info_types, line_number, codec_version)
+        {
             Ok(Some(decoded)) => decoded,
             // A `#` line: no record, no refusal, and no increment of the counter either.
             Ok(None) => {
@@ -491,8 +493,8 @@ mod tests {
     /// The same line, refused by a check that runs after the increment, reports 4.
     #[test]
     fn a_field_level_refusal_on_that_line_reports_the_line_itself() {
-        let failure = read_vcf(&format!("{HEADER}chr1\t100\t.\tA\tT\t50\tPASS\tDP=1 0\n"))
-            .expect_err("space");
+        let failure =
+            read_vcf(&format!("{HEADER}chr1\t100\t.\tA\tT\t50\tPASS\tEND=x\n")).expect_err("END");
         assert!(
             failure
                 .error
@@ -501,6 +503,24 @@ mod tests {
             "{}",
             failure.error.message()
         );
+    }
+
+    /// htsjdk 6.0.0 #1825 (issue #1667): a space in INFO is read, where 5.0.0 refused the line.
+    #[test]
+    fn a_space_in_info_is_read_and_written_back() {
+        let header = HEADER.replace(
+            "#CHROM",
+            "##INFO=<ID=DESC,Number=1,Type=String,Description=\"Text\">\n#CHROM",
+        );
+        let file =
+            read_vcf(&format!("{header}chr1\t100\t.\tA\tT\t50\tPASS\tDESC=a b\n")).expect("read");
+        let record = &file.records[0];
+        assert_eq!(
+            record.attributes,
+            [("DESC".to_string(), crate::variant::Value::Str("a b".into()))]
+        );
+        let text = crate::vcf_file::write_vcf(&file.header, &file.records).expect("written");
+        assert!(text.ends_with("\tDESC=a b\n"), "{text}");
     }
 
     #[test]
