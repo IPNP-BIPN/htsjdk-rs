@@ -13,6 +13,14 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
 
 ### Added
 
+- **SortingCollection**: `htsjdk_bam::sorting_collection::SortingCollection` ports 5.0.0's
+  `SortingCollection` for any record type through a `SortingCodec` (`BamRecordCodec` for BAM
+  records). Batches of `maxRecordsInRam` are sorted stably, spilled to unlinked temporary runs on
+  the next add, and merged with ties broken by run; past 256 runs they are merged into one first,
+  which leaves the order unchanged. Oracle-backed by `sorting-collection`. Queryname-sorting the
+  first 2M reads of NA12878 chr20 with 500k in RAM gives the same order as Java at 4.5 s CPU
+  against 9.1 s, 0.53 GB peak RSS against 1.87 GB and 37 G instructions against 67 G (4 threads).
+
 - **Tabix queries**: `htsjdk_tribble::tabix_reader::TabixReader` ports 5.0.0's `TabixReader`. It
   reads a `.tbi`, builds the C tabix chunk list, finds each line's interval by preset and takes a
   query by tid, region string or name. `htsjdk_vcf::tabix_query::VcfTabixReader` is

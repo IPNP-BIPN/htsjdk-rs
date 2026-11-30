@@ -53,6 +53,7 @@ pub mod sam_file;
 pub mod sam_files;
 pub mod sbi;
 pub mod sequence;
+pub mod sorting_collection;
 pub mod tag;
 pub mod text;
 pub mod text_parse;

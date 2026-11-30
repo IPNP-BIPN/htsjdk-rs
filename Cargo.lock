@@ -298,6 +298,7 @@ dependencies = [
  "mimalloc",
  "noodles-bam",
  "noodles-sam",
+ "rayon",
 ]
 
 [[package]]

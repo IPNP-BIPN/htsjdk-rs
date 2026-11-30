@@ -557,6 +557,23 @@
       ]
     },
     {
+      "id": "sorting-collection",
+      "title": "SortingCollection: what comes back after spills",
+      "status": "oracle-backed",
+      "harness": "tools/bam-conformance",
+      "why": "Every sort that does not fit in memory goes through SortingCollection, and its order is not only the comparator's: equal records come back in the order they were added, because each batch goes through Arrays.parallelSort, which is stable for objects, and the MergingIterator's TreeSet breaks a tie between runs by the run's serial number. A batch spills on the NEXT add, so exactly maxRecordsInRam records never touch the disk, and the last batch spills at doneAdding only if something already has; zero is refused by the constructor. The dump sorts 500 records on keys 0..19 under eight maxRecordsInRam values and records both the order and the number of temporary files.",
+      "compare": {
+        "mode": "keyed"
+      },
+      "cases": [
+        {
+          "dump": "SortingCollectionDump",
+          "golden": "crates/htsjdk-bam/tests/data/sorting_collection.txt.gz",
+          "why": "From a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64); CI re-derives it. Nothing in it depends on the platform."
+        }
+      ]
+    },
+    {
       "id": "sbi",
       "title": "SBIIndexWriter, whose two counters are different numbers",
       "status": "oracle-backed",
