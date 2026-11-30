@@ -29,6 +29,9 @@
   "crates/jmath/src/beta.rs": {
    "let p = 10.0f64.powf(-3.0);": "test: an input probability for a regularized-beta unit test"
   },
+  "crates/jmath/src/brent.rs": {
+   "let pair = maximize(f64::sin, 0.01, 20.0, 1.0, 0.01, 0.01, 100).expect(\"optimised\");": "test: a unit test's objective function for the optimiser"
+  },
   "crates/jmath/src/fast_math_exp.rs": {
    "(ours - x.exp()).abs() <= 1e-9 * x.exp().abs().max(1e-300),": "test: a relative tolerance against the host, not an expected value"
   },
