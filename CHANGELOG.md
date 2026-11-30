@@ -71,9 +71,9 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
   decode moves its strings into the record. On the gnomAD chr20 rewrite above this is 6.6–6.8 s
   CPU and 94 G instructions, against 8.6–9.2 s and 116 G before; the output is unchanged.
   Sample columns are written straight into the line rather than through a `String` per field,
-  and the header's ids hash with FxHash's word step rather than SipHash: encoding 100k records
-  of the 32-sample 1000 Genomes chr20 cohort eleven times drops from 15.2 G instructions to
-  12.3 G, the same bytes.
+  and the header's ids hash with FxHash's word step rather than SipHash: ten passes encoding
+  100k records of the 32-sample 1000 Genomes chr20 cohort drop from 15.1 G instructions to
+  12.8 G, the same bytes.
 
 - **Header lookups a caller can keep**: `record_parse::InfoTypes` now owns its ids, and the new
   `encoder::HeaderIds` holds what `VcfEncoder` looks up per record (`VcfEncoder::with_ids`).
