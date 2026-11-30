@@ -170,16 +170,41 @@ pub fn tag_value_type(value: &TagValue) -> Result<u8, TagError> {
 ///
 /// Not a UTF-8 encoding and not a lossy-ASCII conversion. `é` (U+00E9) becomes the single
 /// byte `0xE9`, and a supplementary character becomes its two surrogate halves truncated to
-/// two bytes. This is faithful to htsjdk, which is the only property that matters here.
-fn string_to_bytes(s: &str) -> Vec<u8> {
-    s.encode_utf16().map(|u| (u & 0xFF) as u8).collect()
+/// two bytes. This is faithful to htsjdk, which is the only property that matters here. An ASCII
+/// string, which almost every tag holds, has one UTF-16 unit per byte and is its own bytes.
+fn write_string_bytes(out: &mut Vec<u8>, s: &str) {
+    if s.is_ascii() {
+        out.extend_from_slice(s.as_bytes());
+    } else {
+        out.extend(s.encode_utf16().map(|u| (u & 0xFF) as u8));
+    }
+}
+
+/// Whether `write_tag` writes `value` as bytes that read back as `value`: not a NaN, which equals
+/// nothing, nor a string with a NUL in it or beyond ASCII; the other types take the long way.
+fn reads_back_as_written(value: &TagValue) -> bool {
+    match value {
+        TagValue::Int(_) | TagValue::Char(_) => true,
+        TagValue::Float(f) => !f.is_nan(),
+        TagValue::Str(s) => s.is_ascii() && !s.as_bytes().contains(&0),
+        _ => false,
+    }
+}
+
+/// `String.length()`: the UTF-16 units [`write_string_bytes`] writes a byte each for.
+fn utf16_len(s: &str) -> usize {
+    if s.is_ascii() {
+        s.len()
+    } else {
+        s.encode_utf16().count()
+    }
 }
 
 /// `BinaryTagCodec.getBinaryValueSize`.
 pub fn binary_value_size(value: &TagValue) -> Result<usize, TagError> {
     Ok(match value {
-        // `String.length()` is UTF-16 units, matching `string_to_bytes` byte for byte.
-        TagValue::Str(s) => s.encode_utf16().count() + 1,
+        // `String.length()` is UTF-16 units, matching `write_string_bytes` byte for byte.
+        TagValue::Str(s) => utf16_len(s) + 1,
         TagValue::Char(_) => 1,
         TagValue::Float(_) => 4,
         TagValue::Int(v) => match integer_type(*v)? {
@@ -208,7 +233,7 @@ pub fn write_tag(out: &mut Vec<u8>, tag: Tag, value: &TagValue) -> Result<(), Ta
 
     match value {
         TagValue::Str(s) => {
-            out.extend_from_slice(&string_to_bytes(s));
+            write_string_bytes(out, s);
             out.push(0);
         }
         TagValue::Char(c) => out.push(*c),
@@ -535,6 +560,17 @@ impl Tags {
         if self.write(&mut block).is_err() {
             return;
         }
+        // The list is sorted and unique and `write_tag` picks each integer's narrowest type, so
+        // these values read back as themselves without reading the block back to see.
+        if self
+            .entries()
+            .iter()
+            .all(|(_, value)| reads_back_as_written(value))
+        {
+            let count = self.entries().len();
+            *self = Self::from_block(Some(block.into_boxed_slice()), count);
+            return;
+        }
         let Some(count) = canonical_tag_count(&block) else {
             return;
         };
@@ -742,8 +778,9 @@ impl Tags {
         }
         let mut piece = Vec::new();
         let round_trips = write_tag(&mut piece, tag, &value).is_ok()
-            && canonical_tag_count(&piece) == Some(1)
-            && decode_canonical(&piece, 1)[0].1 == value;
+            && (reads_back_as_written(&value)
+                || canonical_tag_count(&piece) == Some(1)
+                    && decode_canonical(&piece, 1)[0].1 == value);
         if !round_trips {
             return Some(value);
         }
@@ -1778,6 +1815,68 @@ mod tests {
             assert_eq!(listed.with_str(tag, |s| s.map(str::to_string)), expected);
             // Neither left a list behind: the block still answers.
             assert_eq!(string(&lazy), expected);
+        }
+    }
+
+    #[test]
+    fn compact_keeps_the_list_it_was_given_on_the_short_road_and_the_long_one() {
+        let values = [
+            TagValue::Int(-5),
+            TagValue::Int(70_000),
+            TagValue::Int(4_000_000_000),
+            TagValue::Char(b'Q'),
+            TagValue::Float(-0.0),
+            TagValue::Float(f32::NAN),
+            TagValue::Str("MarkDuplicates.I".into()),
+            TagValue::Str("caf\u{e9}".into()),
+            TagValue::Str("a\u{0}b".into()),
+            TagValue::Str(String::new()),
+        ];
+        for value in values {
+            let mut tags = Tags::default();
+            tags.insert(Tag::new(b"XA"), TagValue::Int(1));
+            tags.insert(Tag::new(b"NM"), value.clone());
+            let (mut before, mut after) = (Vec::new(), Vec::new());
+            tags.write(&mut before).unwrap();
+            let list: Vec<_> = tags.iter().cloned().collect();
+            let mut compacted = tags.clone();
+            compacted.compact();
+            compacted.write(&mut after).unwrap();
+            assert_eq!(before, after, "{value:?}");
+            if !matches!(value, TagValue::Float(f) if f.is_nan()) {
+                assert_eq!(
+                    compacted.iter().cloned().collect::<Vec<_>>(),
+                    list,
+                    "{value:?}"
+                );
+            }
+            if reads_back_as_written(&value) {
+                let count = canonical_tag_count(&before).expect("canonical");
+                assert_eq!(decode_canonical(&before, count), list, "{value:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_string_tag_is_a_byte_per_utf16_unit_ascii_or_not() {
+        for text in [
+            "",
+            "MarkDuplicates.I",
+            "caf\u{e9}",
+            "a\u{1F600}b",
+            "\u{100}x",
+        ] {
+            let units: Vec<u8> = text.encode_utf16().map(|u| (u & 0xFF) as u8).collect();
+            let mut out = Vec::new();
+            write_tag(&mut out, Tag::new(b"XS"), &TagValue::Str(text.into())).unwrap();
+            assert_eq!(&out[3..out.len() - 1], &units[..], "{text:?}");
+            assert_eq!(out.last(), Some(&0));
+            let value = TagValue::Str(text.into());
+            assert_eq!(
+                binary_value_size(&value).unwrap(),
+                units.len() + 1,
+                "{text:?}"
+            );
         }
     }
 
