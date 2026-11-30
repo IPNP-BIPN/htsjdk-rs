@@ -26,9 +26,10 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
   htsjdk's. Reading, setting FILTER to PASS and writing at level 2 (igzip, one thread, system
   malloc), against the entry below: the cohort from 40.5 G instructions and 2.6 s CPU to
   33.2 G and 2.2 s, gnomAD chr20 sites from 46.4 G and 2.7 s to 27.6 G and 1.7 s, 8-11 MB peak
-  RSS either way; htsjdk takes 114 G and 8.0 s, and 167 G and 9.8 s, at 1.34-1.35 GB. Reading
-  alone takes 12.3 G and 0.76 s, and 16.2 G and 0.96 s, of which looking every INFO key up at
-  the read is 1.1-1.3 G: the price of the encoder's skipped walk, which saves 2.3-2.5 G.
+  RSS either way; htsjdk takes 114 G and 8.0 s, and 167 G and 9.8 s, at 1.34-1.35 GB. A reader
+  opened `for_encoding()` looks every INFO key up at the read (1.1-1.3 G), so the encoder skips
+  its own walk (2.3-2.5 G); one that only reads does not, and reads `site_records` in 11.0 G and
+  0.72 s, and 14.9 G and 0.90 s, from 15.9 G and 0.97 s, and 29.0 G and 1.61 s.
   `VcfStreamReader::with_header` reads the records after a header read elsewhere, and `lossy()`
   reads lines as `String::from_utf8_lossy` does, for gatk-rs's plain-file reader.
 

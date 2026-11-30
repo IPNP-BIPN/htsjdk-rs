@@ -744,6 +744,7 @@ fn site_records_encode_as_records_do() {
         "chr1\t100\t.\tA\tT\t-1.0\tPASS\tDP=1",
         "chr1\t100\t.\tA\tT\t-0.9999999\tPASS\tDP=1",
         "chr1\t100\t.\tA\tT\t-2\tPASS\tDP=1",
+        "chr1\t100\t.\tA\tT\tNaN\tPASS\tDP=1",
         "chr1\t100\t.\tA\tT\tInfinity\tPASS\tDP=1",
         "chr1\t100\t.\tA\tT\t1.234\tPASS\tDP=1",
         "chr1\t100\t.\tA\tT\tx\tPASS\tDP=1",
@@ -787,11 +788,15 @@ fn site_records_encode_as_records_do() {
     }
     let mut raw_seen = 0;
     for (label, text) in &texts {
-        for parsing in [GenotypeParsing::Eager, GenotypeParsing::Deferred] {
+        let modes = [GenotypeParsing::Eager, GenotypeParsing::Deferred];
+        for (parsing, for_encoding) in modes.into_iter().flat_map(|p| [(p, false), (p, true)]) {
             let Ok(mut eager) = VcfStreamReader::new(text.as_bytes(), parsing) else {
                 continue;
             };
             let mut lazy = VcfStreamReader::new(text.as_bytes(), parsing).unwrap();
+            if for_encoding {
+                lazy = lazy.for_encoding();
+            }
             let header = eager.header().clone();
             let encoder = VcfEncoder::new(&header);
             let allowing = VcfEncoder::new(&header)
@@ -815,7 +820,11 @@ fn site_records_encode_as_records_do() {
                     (a, b) => panic!("{label}: {a:?} against {b:?}"),
                 };
                 raw_seen += site.decoded().is_none() as usize;
-                assert_eq!(site.clone().into_variant(), record, "{label}");
+                assert_eq!(
+                    text_of(&site.clone().into_variant()),
+                    text_of(&record),
+                    "{label}"
+                );
                 assert_eq!(
                     (site.contig(), site.start(), site.stop(), site.id()),
                     (
@@ -873,13 +882,22 @@ fn site_records_encode_as_records_do() {
                                 assert_eq!(a, b, "{label} edit {edit}");
                             }
                         }
-                        assert_eq!(site.clone().into_variant(), record, "{label} edit {edit}");
+                        assert_eq!(
+                            text_of(&site.clone().into_variant()),
+                            text_of(&record),
+                            "{label} edit {edit}"
+                        );
                     }
                 }
             }
         }
     }
     assert!(raw_seen > 20, "the text path was taken {raw_seen} times");
+}
+
+/// A record as its `Debug` text: a NaN QUAL is never `==` itself, but prints the same.
+fn text_of(record: &VariantContext) -> String {
+    format!("{record:?}")
 }
 
 /// A skipped line is not decoded, so a malformed one is not refused, but it is counted: a later

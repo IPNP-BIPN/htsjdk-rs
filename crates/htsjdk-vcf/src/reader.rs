@@ -328,6 +328,8 @@ pub(crate) struct BodyDecoder<'h> {
     shared_contig: Option<std::sync::Arc<str>>,
     /// What a [`SiteRecord`] left undecoded needs to decode itself, made at the first one.
     site_shared: Option<std::sync::Arc<SiteShared>>,
+    /// Look every raw INFO key up at the read ([`VcfStreamReader::for_encoding`]).
+    check_keys: bool,
 }
 
 impl<'h> BodyDecoder<'h> {
@@ -356,6 +358,7 @@ impl<'h> BodyDecoder<'h> {
             .then(|| VcfGenotypeSource::new(header.clone(), codec_version)),
             shared_contig: None,
             site_shared: None,
+            check_keys: false,
         }
     }
 
@@ -446,8 +449,13 @@ impl<'h> BodyDecoder<'h> {
             return None;
         }
         let expected = NUM_STANDARD_FIELDS + usize::from(samples);
-        let site =
-            crate::record_parse::raw_site(line, expected, &self.info_types, self.codec_version)?;
+        let site = crate::record_parse::raw_site(
+            line,
+            expected,
+            &self.info_types,
+            self.check_keys,
+            self.codec_version,
+        )?;
         self.line_number += 1;
         self.advance(line);
         let shared = self.site_shared.get_or_insert_with(|| {
@@ -519,6 +527,7 @@ pub struct VcfStreamReader<R> {
     line_number: usize,
     parsing: GenotypeParsing,
     lossy: bool,
+    for_encoding: bool,
 }
 
 impl<R: std::io::BufRead> VcfStreamReader<R> {
@@ -540,6 +549,7 @@ impl<R: std::io::BufRead> VcfStreamReader<R> {
             line_number: established.line_number,
             parsing,
             lossy: false,
+            for_encoding: false,
         })
     }
 
@@ -560,6 +570,7 @@ impl<R: std::io::BufRead> VcfStreamReader<R> {
             line_number: header_lines,
             parsing,
             lossy: false,
+            for_encoding: false,
         }
     }
 
@@ -568,6 +579,14 @@ impl<R: std::io::BufRead> VcfStreamReader<R> {
     /// not UTF-8 ("stream did not contain valid UTF-8").
     pub fn lossy(mut self) -> Self {
         self.lossy = true;
+        self
+    }
+
+    /// For site records that will be encoded: each raw INFO key is looked up at the read, which an
+    /// encoder whose header declares the same INFO ids then need not repeat. A reader that only
+    /// reads should not pay for it.
+    pub fn for_encoding(mut self) -> Self {
+        self.for_encoding = true;
         self
     }
 
@@ -592,14 +611,16 @@ impl<R: std::io::BufRead> VcfStreamReader<R> {
 
     /// The records, read as they are asked for. The first error ends the iteration.
     pub fn records(&mut self) -> VcfRecords<'_, R> {
+        let mut body = BodyDecoder::new(
+            &self.header,
+            self.codec_version,
+            self.line_number,
+            self.parsing,
+        );
+        body.check_keys = self.for_encoding;
         VcfRecords {
             input: &mut self.input,
-            body: BodyDecoder::new(
-                &self.header,
-                self.codec_version,
-                self.line_number,
-                self.parsing,
-            ),
+            body,
             line: String::new(),
             bytes: self.lossy.then(Vec::new),
             done: false,

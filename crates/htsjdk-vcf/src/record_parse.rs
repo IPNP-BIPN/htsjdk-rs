@@ -456,7 +456,7 @@ fn parse_vcf_line(
     let log10_p_error = parse_qual(parts[5])?;
     let filters = parse_filters(parts[6], line_number)?;
     let canonical = keep_raw_info
-        .then(|| canonical_info(parts[7], info_types, version))
+        .then(|| canonical_info(parts[7], info_types, version, false))
         .flatten();
     let attributes = match canonical {
         Some(_) => Vec::new(),
@@ -527,7 +527,7 @@ fn parse_vcf_line(
 /// Flag (`KEY=.`), or a `%` under 4.3 (unescaped). `.` and the texts [`parse_info`] refuses are
 /// left to it.
 pub fn raw_info_is_canonical(text: &str, info_types: &InfoTypes, version: VcfVersion) -> bool {
-    canonical_info(text, info_types, version).is_some()
+    canonical_info(text, info_types, version, false).is_some()
 }
 
 /// What [`canonical_info`] found of a canonical INFO text.
@@ -539,11 +539,13 @@ pub(crate) struct CanonicalInfo<'t> {
     pub declared: bool,
 }
 
-/// [`raw_info_is_canonical`], answering with what it found when it is.
+/// [`raw_info_is_canonical`], answering with what it found when it is. Every key is looked up
+/// only when `check_keys` asks for [`CanonicalInfo::declared`]; otherwise it is `false`.
 fn canonical_info<'t>(
     text: &'t str,
     info_types: &InfoTypes,
     version: VcfVersion,
+    check_keys: bool,
 ) -> Option<CanonicalInfo<'t>> {
     if text.is_empty() || text == MISSING_VALUE {
         return None;
@@ -600,7 +602,12 @@ fn canonical_info<'t>(
         if key == "END" {
             end = Some(value.unwrap_or(""));
         }
-        let line_type = info_types.get(key);
+        // Only a bare key and a `0` need their type to be judged.
+        let line_type = if check_keys || value.is_none_or(|value| value == "0") {
+            info_types.get(key)
+        } else {
+            None
+        };
         declared &= line_type.is_some();
         match value {
             Some(value) => {
@@ -615,7 +622,10 @@ fn canonical_info<'t>(
             }
         }
         if at == bytes.len() {
-            return Some(CanonicalInfo { end, declared });
+            return Some(CanonicalInfo {
+                end,
+                declared: declared && check_keys,
+            });
         }
         from = at + 1;
     }
@@ -655,6 +665,7 @@ pub(crate) fn raw_site(
     line: &str,
     expected: usize,
     info_types: &InfoTypes,
+    check_keys: bool,
     version: VcfVersion,
 ) -> Option<RawSite> {
     // A leading tab is skipped by the splitter, so CHROM would not start the line.
@@ -746,7 +757,7 @@ pub(crate) fn raw_site(
     let (info_kept, end, info_declared) = if info == MISSING_VALUE {
         (false, None, true)
     } else {
-        let canonical = canonical_info(info, info_types, version)?;
+        let canonical = canonical_info(info, info_types, version, check_keys)?;
         (true, canonical.end, canonical.declared)
     };
     let stop = match end {
@@ -1164,11 +1175,14 @@ mod canonical_info_tests {
         for text in &texts {
             for version in [VcfVersion::Vcf4_2, VcfVersion::Vcf4_3] {
                 let declared = info_fields(text).all(|(_, key, _)| types.get(key).is_some());
-                assert_eq!(
-                    canonical_info(text, &types, version).map(|c| (c.end, c.declared)),
-                    reference(text, &types, version).map(|end| (end, declared)),
-                    "{text:?} {version:?}"
-                );
+                for check_keys in [false, true] {
+                    assert_eq!(
+                        canonical_info(text, &types, version, check_keys)
+                            .map(|c| (c.end, c.declared)),
+                        reference(text, &types, version).map(|end| (end, declared && check_keys)),
+                        "{text:?} {version:?}"
+                    );
+                }
             }
         }
     }
