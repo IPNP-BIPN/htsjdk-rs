@@ -395,6 +395,9 @@ impl<W: Write> BgzfWriter<W> {
         }
         let gathered = std::mem::take(&mut self.gathered);
         let (level, deflater) = (self.level, self.deflater);
+        // Measured against writer-owned threads sleeping on a channel (with and without a
+        // USER_INITIATED QoS on macOS): those retire 1% fewer instructions and cost 4-7% more
+        // user+sys CPU at 4 and 16 threads on a BAM write, the wake-ups dearer than rayon's spin.
         rayon::spawn(move || {
             for GatheredBlock {
                 block,
@@ -875,17 +878,24 @@ mod tests {
             (writer.into_inner().unwrap(), pointers)
         }
 
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(8)
-            .build()
-            .unwrap();
+        // Not 1: installed on a one-thread pool, the writer would wait on the only worker it has.
+        let pools: Vec<_> = [2, 4, 8]
+            .map(|threads| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap()
+            })
+            .into();
         for deflater in [Deflater::Jdk, Deflater::Gkl, Deflater::Libdeflate] {
             for level in 0..=9 {
                 let serial = write(&payload, level, deflater, false);
+                let pool = &pools[level as usize % pools.len()];
                 let parallel = pool.install(|| write(&payload, level, deflater, true));
                 assert!(
                     serial.0 == parallel.0,
-                    "{deflater:?} level {level}: the parallel writer's bytes differ"
+                    "{deflater:?} level {level}, {} threads: the parallel writer's bytes differ",
+                    pool.current_num_threads()
                 );
                 assert_eq!(
                     serial.1, parallel.1,
