@@ -631,31 +631,41 @@ pub(crate) fn raw_site(
     if line.starts_with(['\t', '#']) {
         return None;
     }
+    // `split_into` with `expected` tokens, condensed: the first `expected - 1` columns, then the
+    // rest of the line, which is never scanned here -- INFO's own pass refuses a tab in it.
+    let bytes = line.as_bytes();
     let mut tokens = [""; NUM_STANDARD_FIELDS + 1];
-    if split_into(line, '\t', &mut tokens[..expected], true) != expected {
-        return None;
+    let mut from = 0;
+    for token in &mut tokens[..expected - 1] {
+        let tab = find_byte(bytes, from, b'\t')?;
+        *token = &line[from..tab];
+        from = tab + 1;
     }
+    tokens[expected - 1] = &line[from..];
     let [_, pos, id, reference, alts, qual, filter, info, ..] = tokens;
-    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-    let plain = |text: &str| digits(text) && (text.len() == 1 || !text.starts_with('0'));
-    let bases = |text: &str| {
+    let digits = |text: &[u8]| !text.is_empty() && text.iter().all(u8::is_ascii_digit);
+    let plain = |text: &[u8]| digits(text) && (text.len() == 1 || text[0] != b'0');
+    let bases = |text: &[u8]| {
         !text.is_empty()
             && text
-                .bytes()
+                .iter()
                 .all(|b| matches!(b, b'A' | b'C' | b'G' | b'T' | b'N'))
     };
-    if !plain(pos) || pos.len() > 18 || id.is_empty() || !bases(reference) {
+    if !plain(pos.as_bytes()) || pos.len() > 18 || id.is_empty() || !bases(reference.as_bytes()) {
         return None;
     }
     if alts != MISSING_VALUE {
-        for (index, alt) in alts.split(',').enumerate() {
+        let entries = || alts.as_bytes().split(|&b| b == b',');
+        for (index, alt) in entries().enumerate() {
             let symbolic = alt.len() > 2
-                && alt.starts_with('<')
-                && alt.ends_with('>')
-                && !alt[1..alt.len() - 1].contains(['<', '>', '[', ']']);
-            if !(bases(alt) || alt == "*" || symbolic)
-                || alt == reference
-                || alts.split(',').take(index).any(|seen| seen == alt)
+                && alt[0] == b'<'
+                && alt[alt.len() - 1] == b'>'
+                && !alt[1..alt.len() - 1]
+                    .iter()
+                    .any(|b| matches!(b, b'<' | b'>' | b'[' | b']'));
+            if !(bases(alt) || alt == b"*" || symbolic)
+                || alt == reference.as_bytes()
+                || entries().take(index).any(|seen| seen == alt)
             {
                 return None;
             }
@@ -667,28 +677,32 @@ pub(crate) fn raw_site(
     let qual_text = if qual == MISSING_VALUE {
         QualText::AsIs
     } else {
-        let (whole, decimals) = qual.split_once('.').unwrap_or((qual, ""));
+        let point = qual.bytes().position(|b| b == b'.');
+        let (whole, decimals) = match point {
+            Some(at) => (&qual.as_bytes()[..at], &qual.as_bytes()[at + 1..]),
+            None => (qual.as_bytes(), &b""[..]),
+        };
         if !plain(whole)
             || whole.len() > 7
-            || (qual.contains('.') && (decimals.len() > 2 || !digits(decimals)))
+            || (point.is_some() && (decimals.len() > 2 || !digits(decimals)))
         {
             parse_qual(qual).ok()?;
             QualText::Value
-        } else if !decimals.bytes().all(|b| b == b'0') {
+        } else if !decimals.iter().all(|&b| b == b'0') {
             if decimals.len() == 1 {
                 QualText::Pad
             } else {
                 QualText::AsIs
             }
-        } else if qual.contains('.') {
+        } else if point.is_some() {
             QualText::Whole
         } else {
             QualText::AsIs
         }
     };
     if filter != MISSING_VALUE && filter != "PASS" {
-        let mut previous = "";
-        for (index, f) in filter.split(';').enumerate() {
+        let mut previous: &[u8] = b"";
+        for (index, f) in filter.as_bytes().split(|&b| b == b';').enumerate() {
             if f.is_empty() || (index > 0 && f < previous) {
                 return None;
             }

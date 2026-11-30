@@ -760,6 +760,9 @@ fn site_records_encode_as_records_do() {
         "chr1\t100\t.\tACGT\tA\t.\t.\tEND=150",
         "chr1\t100\t.\tACGT\tA\t.\t.\tEND=x",
         "\tchr1\t100\t.\tA\tT\t.\t.\tDP=1",
+        "chr1\t100\t.\tA\tT\t.\t.\tDP=1\tX",
+        "chr1\t100\t.\tA\tT\t.\t.\t.\tX",
+        "chr1\t100\t.\tA\tT\t.\t.\tDP=1\t",
     ];
     for (index, site) in site_cases.iter().enumerate() {
         texts.push((
