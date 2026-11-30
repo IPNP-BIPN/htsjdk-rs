@@ -611,6 +611,8 @@ pub enum QualText {
     AsIs,
     Pad,
     Whole,
+    /// Parsed and formatted as the decode then the encode would.
+    Value,
 }
 
 /// Whether the codec would decode `line` without refusing it and the encoder would write its
@@ -660,7 +662,8 @@ pub(crate) fn raw_site(
         }
     }
     // QUAL with at most two decimals, below 1e7: `%.2f` of its value is the text with two
-    // decimals (`qual * 100` is within an ulp of an integer), and the `.00` trim follows.
+    // decimals (`qual * 100` is within an ulp of an integer), and the `.00` trim follows. Any
+    // other number (`3.5e+06`, `007`, `1.234`) is formatted from its value at the write.
     let qual_text = if qual == MISSING_VALUE {
         QualText::AsIs
     } else {
@@ -669,9 +672,9 @@ pub(crate) fn raw_site(
             || whole.len() > 7
             || (qual.contains('.') && (decimals.len() > 2 || !digits(decimals)))
         {
-            return None;
-        }
-        if !decimals.bytes().all(|b| b == b'0') {
+            parse_qual(qual).ok()?;
+            QualText::Value
+        } else if !decimals.bytes().all(|b| b == b'0') {
             if decimals.len() == 1 {
                 QualText::Pad
             } else {
@@ -785,7 +788,7 @@ fn generate_exception(line_number: usize, message: &str) -> RecordError {
 ///
 /// Three answers, not two: `.` is "no quality", a VCF 3 style `-1` is *also* "no quality" (within
 /// an epsilon, so `-1.0` and `-0.9999999` both qualify), and anything else is divided by -10.
-fn parse_qual(text: &str) -> Result<f64, RecordError> {
+pub(crate) fn parse_qual(text: &str) -> Result<f64, RecordError> {
     if text == MISSING_VALUE {
         return Ok(NO_LOG10_PERROR);
     }

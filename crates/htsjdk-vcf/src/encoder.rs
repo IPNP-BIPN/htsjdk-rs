@@ -294,6 +294,16 @@ impl<'a> VcfEncoder<'a> {
                 out.push('0');
             }
             QualText::Whole => out.push_str(qual.split_once('.').map_or(qual, |(whole, _)| whole)),
+            QualText::Value => {
+                let log10_p_error = crate::record_parse::parse_qual(qual)
+                    .expect("the read proved QUAL parses");
+                if log10_p_error != crate::variant::NO_LOG10_PERROR {
+                    // `getPhredScaledQual()`, as the decoded record would answer it.
+                    format_qual_value_into((log10_p_error * -10.0) + 0.0, out);
+                } else {
+                    out.push('.');
+                }
+            }
         }
         out.push('\t');
         match record.set_filters_value() {
