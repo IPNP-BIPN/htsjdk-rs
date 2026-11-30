@@ -739,6 +739,29 @@ impl SiteRecord {
         }
     }
 
+    /// ID.
+    pub fn id(&self) -> &str {
+        match &self.variant {
+            Some(variant) => &variant.id,
+            None => self.column(2),
+        }
+    }
+
+    /// REF then each ALT, as their alleles display: what `SplitVcfs` and the like type a site by.
+    pub fn allele_texts(&self) -> Vec<std::borrow::Cow<'_, str>> {
+        match &self.variant {
+            Some(variant) => variant.alleles.iter().map(|a| a.display_str()).collect(),
+            None => {
+                let alts = self.column(4);
+                let alts = (alts != ".").then(|| alts.split(','));
+                std::iter::once(self.column(3))
+                    .chain(alts.into_iter().flatten())
+                    .map(std::borrow::Cow::Borrowed)
+                    .collect()
+            }
+        }
+    }
+
     /// POS.
     pub fn start(&self) -> i64 {
         self.variant.as_ref().map_or(self.start, |v| v.start)

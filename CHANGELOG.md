@@ -18,14 +18,17 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
   FILTER, canonical INFO with an integer END; QUAL in any number form, formatted at the write as
   decode then encode would) holds only its line and column ends: `contig`, `start`, `stop` and
   `info_value` read the text, `set_filters` and `put_info` are stored, `variant()` decodes on
-  demand, and `encode_site_into` copies CHROM through ALT and the genotype block. The read
+  demand, `id` and `allele_texts` read ID, REF and ALT, and `encode_site_into` copies CHROM
+  through ALT and the genotype block. The read
   buffer is handed to the record, INFO is checked in one byte pass that also looks each key up
   once, so an encoder whose header holds the reader's INFO ids skips its own check. Every record
   of both scale files takes this path; output is the same bytes as before and the same text as
   htsjdk's. Reading, setting FILTER to PASS and writing at level 2 (igzip, one thread, system
-  malloc), against the release above: the cohort from 40.5 G instructions and 2.6 s CPU to
+  malloc), against the entry below: the cohort from 40.5 G instructions and 2.6 s CPU to
   33.2 G and 2.2 s, gnomAD chr20 sites from 46.4 G and 2.7 s to 27.6 G and 1.7 s, 8-11 MB peak
-  RSS either way; htsjdk takes 114 G and 8.0 s, and 167 G and 9.8 s, at 1.34-1.35 GB.
+  RSS either way; htsjdk takes 114 G and 8.0 s, and 167 G and 9.8 s, at 1.34-1.35 GB. Reading
+  alone takes 12.3 G and 0.76 s, and 16.2 G and 0.96 s, of which looking every INFO key up at
+  the read is 1.1-1.3 G: the price of the encoder's skipped walk, which saves 2.3-2.5 G.
   `VcfStreamReader::with_header` reads the records after a header read elsewhere, and `lossy()`
   reads lines as `String::from_utf8_lossy` does, for gatk-rs's plain-file reader.
 

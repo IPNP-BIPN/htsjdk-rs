@@ -817,10 +817,18 @@ fn site_records_encode_as_records_do() {
                 raw_seen += site.decoded().is_none() as usize;
                 assert_eq!(site.clone().into_variant(), record, "{label}");
                 assert_eq!(
-                    (site.contig(), site.start(), site.stop()),
-                    (record.contig.as_str(), record.start, record.stop),
+                    (site.contig(), site.start(), site.stop(), site.id()),
+                    (
+                        record.contig.as_str(),
+                        record.start,
+                        record.stop,
+                        record.id.as_str()
+                    ),
                     "{label}"
                 );
+                let displayed: Vec<String> =
+                    record.alleles.iter().map(|a| a.display_string()).collect();
+                assert_eq!(site.allele_texts(), displayed, "{label}");
                 for (key, _) in &record.attributes {
                     assert_eq!(
                         site.info_value(key),
