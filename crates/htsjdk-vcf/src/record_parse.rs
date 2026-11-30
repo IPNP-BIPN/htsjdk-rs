@@ -95,6 +95,9 @@ pub struct DecodedRecord {
     /// `parts[8]` as the splitter produced it: every genotype column joined back with tabs. Left
     /// undecoded on purpose, since `LazyGenotypesContext` is its own slice.
     pub genotype_block: Option<String>,
+    /// The INFO column as written, when [`decode_line_raw_info`] found it in the one form that
+    /// decoding and re-encoding reproduces byte for byte; `variant.attributes` is then empty.
+    pub raw_info: Option<String>,
 }
 
 /// `ParsingUtils.split(aString, tokens, delim, condenseTrailingTokens)`.
@@ -130,9 +133,28 @@ pub fn split_condensed_borrowed(
     max_tokens: usize,
     condense: bool,
 ) -> Vec<&str> {
+    let mut tokens = vec![""; max_tokens];
+    let count = split_into(text, delimiter, &mut tokens, condense);
+    tokens.truncate(count);
+    tokens
+}
+
+/// The same splitter into `tokens`, at most `tokens.len()` of them, answering how many it wrote:
+/// for a caller with a bound on the count, a line split without allocating.
+pub fn split_into<'t>(
+    text: &'t str,
+    delimiter: char,
+    tokens: &mut [&'t str],
+    condense: bool,
+) -> usize {
     debug_assert!(
         delimiter.is_ascii(),
         "the byte scan below assumes an ASCII delimiter"
+    );
+    let max_tokens = tokens.len();
+    debug_assert!(
+        max_tokens > 0,
+        "upstream sizes the array from a column count"
     );
     let bytes = text.as_bytes();
     let needle = delimiter as u8;
@@ -143,7 +165,7 @@ pub fn split_condensed_borrowed(
             .map(|p| p + from)
     };
 
-    let mut tokens: Vec<&str> = Vec::with_capacity(max_tokens.min(16));
+    let mut count = 0usize;
     let mut start = 0usize;
     let mut end = index_of(0);
 
@@ -154,20 +176,21 @@ pub fn split_condensed_borrowed(
             start = 1;
             end = index_of(start);
         } else {
-            return tokens;
+            return 0;
         }
     }
 
     let take = |from: usize, to: usize| &text[from..to];
 
     let Some(mut end) = end else {
-        tokens.push(take(start, bytes.len()));
-        return tokens;
+        tokens[0] = take(start, bytes.len());
+        return 1;
     };
 
     // `end > 0` upstream, and `end` can only be zero at the very start, which is handled above.
-    while end > 0 && tokens.len() < max_tokens {
-        tokens.push(take(start, end));
+    while end > 0 && count < max_tokens {
+        tokens[count] = take(start, end);
+        count += 1;
         start = end + 1;
         match index_of(start) {
             Some(next) => end = next,
@@ -175,17 +198,18 @@ pub fn split_condensed_borrowed(
         }
     }
 
-    if condense && tokens.len() == max_tokens {
+    if condense && count == max_tokens {
         // The condensed last token is the delimiter's own span: from where the last token began to
         // the end of the line, which is exactly what joining them back with the delimiter produced.
-        let last = tokens.len() - 1;
+        let last = count - 1;
         let last_start = start - 1 - tokens[last].len();
         tokens[last] = take(last_start, bytes.len());
-    } else if tokens.len() < max_tokens {
-        tokens.push(take(start, bytes.len()));
+    } else if count < max_tokens {
+        tokens[count] = take(start, bytes.len());
+        count += 1;
     }
 
-    tokens
+    count
 }
 
 /// `VCFHeader.getColumnCount`.
@@ -251,13 +275,39 @@ pub fn decode_line_with(
     line_number: usize,
     version: VcfVersion,
 ) -> Result<Option<DecodedRecord>, RecordError> {
+    decode_line_inner(line, header, info_types, line_number, version, false)
+}
+
+/// [`decode_line_with`], with INFO left as its text when that text is canonical (see
+/// [`raw_info_is_canonical`]): no attribute is built, and an encoder writes the text back. Every
+/// refusal [`decode_line_with`] makes is made here too, at the same line.
+pub fn decode_line_raw_info(
+    line: &str,
+    header: &VcfHeader,
+    info_types: &InfoTypes,
+    line_number: usize,
+    version: VcfVersion,
+) -> Result<Option<DecodedRecord>, RecordError> {
+    decode_line_inner(line, header, info_types, line_number, version, true)
+}
+
+fn decode_line_inner(
+    line: &str,
+    header: &VcfHeader,
+    info_types: &InfoTypes,
+    line_number: usize,
+    version: VcfVersion,
+    keep_raw_info: bool,
+) -> Result<Option<DecodedRecord>, RecordError> {
     if line.starts_with('#') {
         return Ok(None);
     }
 
     let has_genotypes = !header.samples.is_empty();
     let max_tokens = column_count(header).min(NUM_STANDARD_FIELDS + 1);
-    let parts = split_condensed_borrowed(line, '\t', max_tokens, true);
+    let mut tokens = [""; NUM_STANDARD_FIELDS + 1];
+    let count = split_into(line, '\t', &mut tokens[..max_tokens], true);
+    let parts = &tokens[..count];
 
     let expected = if has_genotypes {
         NUM_STANDARD_FIELDS + 1
@@ -280,7 +330,7 @@ pub fn decode_line_with(
 
     // `parseVCFLine` increments the line counter on entry, so every field error below reports one
     // more than the column check above does.
-    parse_vcf_line(&parts, info_types, line_number + 1, version).map(Some)
+    parse_vcf_line(parts, info_types, line_number + 1, version, keep_raw_info).map(Some)
 }
 
 /// `AbstractVCFCodec.parseVCFLine`.
@@ -289,6 +339,7 @@ fn parse_vcf_line(
     info_types: &InfoTypes,
     line_number: usize,
     version: VcfVersion,
+    keep_raw_info: bool,
 ) -> Result<DecodedRecord, RecordError> {
     let contig = parts[0].to_string();
 
@@ -314,20 +365,37 @@ fn parse_vcf_line(
 
     // The reference is upper-cased before anything looks at it, so a lower-case REF is not an
     // error, it is silently rewritten.
-    let reference = if parts[3].is_ascii() {
-        parts[3].to_ascii_uppercase()
+    let reference: std::borrow::Cow<str> = if !parts[3].is_ascii() {
+        parts[3].to_uppercase().into()
+    } else if parts[3].bytes().any(|b| b.is_ascii_lowercase()) {
+        parts[3].to_ascii_uppercase().into()
     } else {
-        parts[3].to_uppercase()
+        parts[3].into()
     };
     let alts = parts[4];
 
     let log10_p_error = parse_qual(parts[5])?;
     let filters = parse_filters(parts[6], line_number)?;
-    let attributes = parse_info(parts[7], info_types, line_number, version)?;
+    let canonical = keep_raw_info
+        .then(|| canonical_info(parts[7], info_types, version))
+        .flatten();
+    let raw_info = canonical.map(|_| parts[7].to_string());
+    let attributes = match raw_info {
+        Some(_) => Vec::new(),
+        None => parse_info(parts[7], info_types, line_number, version)?,
+    };
 
     // `END` wins over the reference allele's length, and nothing checks that the result is sane.
-    let stop = match attributes.iter().find(|(key, _)| key == "END") {
-        Some((_, value)) => value_text(value).parse::<i64>().map_err(|_| {
+    // A canonical text's value is the text the attribute would format to.
+    let end = match canonical {
+        Some(end) => end.map(std::borrow::Cow::Borrowed),
+        None => attributes
+            .iter()
+            .find(|(key, _)| key == "END")
+            .map(|(_, value)| std::borrow::Cow::Owned(value_text(value))),
+    };
+    let stop = match end {
+        Some(text) => text.parse::<i64>().map_err(|_| {
             generate_exception(line_number, "the END value in the INFO field is not valid")
         })?,
         None => pos + reference.len() as i64 - 1,
@@ -370,7 +438,109 @@ fn parse_vcf_line(
         genotype_block: parts
             .get(NUM_STANDARD_FIELDS)
             .map(|block| block.to_string()),
+        raw_info,
     })
+}
+
+/// Whether an INFO column is in the one form [`parse_info`] then `writeInfoString` gives back
+/// unchanged, so it can be carried as text: keys non-empty and strictly ascending (the encoder's
+/// sort, with no repeat for the last-wins `put` to fold), and no field the decoder rewrites --
+/// `KEY=` (the missing value), a declared Flag's `KEY=0` (dropped), a bare key declared other than
+/// Flag (`KEY=.`), or a `%` under 4.3 (unescaped). `.` and the texts [`parse_info`] refuses are
+/// left to it.
+pub fn raw_info_is_canonical(text: &str, info_types: &InfoTypes, version: VcfVersion) -> bool {
+    canonical_info(text, info_types, version).is_some()
+}
+
+/// [`raw_info_is_canonical`], answering with the text of `END` when it is: `Some(None)` when
+/// there is none, and `Some(Some(""))` for a bare `END`.
+fn canonical_info<'t>(
+    text: &'t str,
+    info_types: &InfoTypes,
+    version: VcfVersion,
+) -> Option<Option<&'t str>> {
+    if text.is_empty() || text == MISSING_VALUE || text.bytes().any(|b| b == b'\t' || b == b' ') {
+        return None;
+    }
+    let percent = matches!(
+        TextTransformer::for_version(version),
+        TextTransformer::PercentEncoded
+    );
+    let mut previous: Option<&str> = None;
+    let mut end = None;
+    for (_, key, value) in info_fields(text) {
+        if key.is_empty() || previous.is_some_and(|previous| key <= previous) {
+            return None;
+        }
+        previous = Some(key);
+        if key == "END" {
+            end = Some(value.unwrap_or(""));
+        }
+        match value {
+            Some(value) => {
+                if value.is_empty()
+                    || (percent && value.contains('%'))
+                    || (value == "0" && info_types.get(key) == Some(LineType::Flag))
+                {
+                    return None;
+                }
+            }
+            None => {
+                if info_types.get(key).is_some_and(|t| t != LineType::Flag) {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(end)
+}
+
+/// The value text of `key` in a canonical INFO text: `""` for a bare key, `None` when absent.
+pub fn raw_info_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    info_fields(text).find_map(|(_, k, value)| (k == key).then(|| value.unwrap_or("")))
+}
+
+/// An INFO text's fields as `split(';')` gives them, each with its key and, after its first `=`,
+/// its value: one pass over the bytes, where splitting then searching each field made two.
+pub fn info_fields(text: &str) -> impl Iterator<Item = (&str, &str, Option<&str>)> + Clone {
+    let bytes = text.as_bytes();
+    let mut next = Some(0);
+    std::iter::from_fn(move || {
+        let from = next?;
+        let (mut at, mut equals) = (from, None);
+        while at < bytes.len() && bytes[at] != b';' {
+            if bytes[at] == b'=' && equals.is_none() {
+                equals = Some(at);
+            }
+            at += 1;
+        }
+        next = (at < bytes.len()).then_some(at + 1);
+        // Every boundary is at an ASCII byte, so every slice is on a char boundary.
+        let field = &text[from..at];
+        Some(match equals {
+            Some(e) => (field, &text[from..e], Some(&text[e + 1..at])),
+            None => (field, field, None),
+        })
+    })
+}
+
+/// The attributes [`parse_info`] builds from a canonical INFO text, in its order.
+pub fn raw_info_attributes(text: &str) -> Vec<(String, Value)> {
+    info_fields(text)
+        .map(|(_, key, value)| match value {
+            Some(value) if value.contains(',') => (
+                key.to_string(),
+                Value::List(
+                    value
+                        .split(',')
+                        .map(|p| Value::Str(p.to_string()))
+                        .collect(),
+                ),
+            ),
+            Some(value) => (key.to_string(), Value::Str(value.to_string())),
+            None => (key.to_string(), Value::Bool(true)),
+        })
+        .collect()
 }
 
 /// `generateException`, whose wording is not the column check's.
@@ -522,7 +692,7 @@ fn parse_info(
 
 /// The attributes go into a `HashMap`, so a repeated key keeps the **last** value. The order is
 /// not observable: the encoder sorts before writing.
-fn put(attributes: &mut Vec<(String, Value)>, key: String, value: Value) {
+pub(crate) fn put(attributes: &mut Vec<(String, Value)>, key: String, value: Value) {
     if let Some(slot) = attributes.iter_mut().find(|(existing, _)| *existing == key) {
         slot.1 = value;
     } else {

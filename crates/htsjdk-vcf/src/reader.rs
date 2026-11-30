@@ -49,7 +49,7 @@ use crate::header::{HeaderLine, VcfHeader};
 use crate::header_lines::{parse_meta_line, HeaderLineError};
 use crate::header_parse::{read_header_frame, InvalidHeader, VcfVersion};
 use crate::record_parse::{decode_line_with, InfoTypes, RecordError};
-use crate::variant::VariantContext;
+use crate::variant::{Value, VariantContext};
 
 /// What a whole-file read produced.
 #[derive(Debug, Clone, PartialEq)]
@@ -346,16 +346,34 @@ impl<'h> BodyDecoder<'h> {
             info_types: InfoTypes::new(header),
             samples: std::sync::Arc::from(header.samples.clone()),
             samples_were_already_sorted,
-            source: (parsing == GenotypeParsing::Deferred && samples_were_already_sorted)
-                .then(|| VcfGenotypeSource::new(header.clone(), codec_version)),
+            // A sites-only file has no genotype block to defer, and no line for a late parse to
+            // quote: without samples, the source would only copy every line for nothing.
+            source: (parsing == GenotypeParsing::Deferred
+                && samples_were_already_sorted
+                && !header.samples.is_empty())
+            .then(|| VcfGenotypeSource::new(header.clone(), codec_version)),
             shared_contig: None,
         }
     }
 
     /// `decodeLine` then `parseVCFLine` on one data line; `None` for a `#` line.
     pub(crate) fn decode(&mut self, line: &str) -> Result<Option<VariantContext>, ReadError> {
+        Ok(self.decode_site(line, false)?.map(|site| site.variant))
+    }
+
+    /// [`Self::decode`], INFO kept as its text where `raw_info` asks and the text allows.
+    pub(crate) fn decode_site(
+        &mut self,
+        line: &str,
+        raw_info: bool,
+    ) -> Result<Option<SiteRecord>, ReadError> {
         let header = self.header;
-        let decoded = match decode_line_with(
+        let decode = if raw_info {
+            crate::record_parse::decode_line_raw_info
+        } else {
+            decode_line_with
+        };
+        let decoded = match decode(
             line,
             header,
             &self.info_types,
@@ -411,7 +429,15 @@ impl<'h> BodyDecoder<'h> {
                 }
             }
         }
-        Ok(Some(variant))
+        Ok(Some(SiteRecord {
+            variant,
+            raw_info: decoded.raw_info,
+        }))
+    }
+
+    /// A line passed over undecoded still counts, so later refusals name the lines they would.
+    pub(crate) fn skip(&mut self) {
+        self.line_number += 1;
     }
 
     /// The codec has decoded `line`: what a deferred parse from now on names.
@@ -507,7 +533,83 @@ impl<R: std::io::BufRead> VcfStreamReader<R> {
             ),
             line: String::new(),
             done: false,
+            skip: None,
         }
+    }
+
+    /// [`Self::records`] as [`SiteRecord`]s, whose INFO stays text when re-encoding would give
+    /// that text back: a tool that reads few INFO keys and writes the record pays for neither
+    /// building the attributes nor formatting them ([`crate::encoder::VcfEncoder::encode_site_into`]).
+    pub fn site_records(&mut self) -> VcfSiteRecords<'_, R> {
+        VcfSiteRecords(self.records())
+    }
+}
+
+/// A record whose INFO may still be the text it was read as, which is what
+/// [`VcfStreamReader::site_records`] yields.
+///
+/// With `raw_info` set, `variant.attributes` starts empty and holds only what is put after the
+/// read; an encoder writes the text with those merged in, an attribute replacing the text's
+/// value for its key (and `Value::Bool(false)` removing it). Everything else in `variant`, the
+/// lazy genotypes included, is what [`VcfStreamReader::records`] would have given.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SiteRecord {
+    pub variant: VariantContext,
+    pub raw_info: Option<String>,
+}
+
+impl SiteRecord {
+    /// The value an INFO key has: put since the read, else in the text, else `None`.
+    pub fn info_value(&self, key: &str) -> Option<Value> {
+        if let Some((_, value)) = self.variant.attributes.iter().rev().find(|(k, _)| k == key) {
+            return (!matches!(value, Value::Bool(false))).then(|| value.clone());
+        }
+        let raw = crate::record_parse::raw_info_value(self.raw_info.as_deref()?, key)?;
+        // A canonical text has no empty value, so "" is a bare key.
+        Some(if raw.is_empty() {
+            Value::Bool(true)
+        } else if raw.contains(',') {
+            Value::List(raw.split(',').map(|p| Value::Str(p.to_string())).collect())
+        } else {
+            Value::Str(raw.to_string())
+        })
+    }
+
+    /// The record with its INFO decoded: what [`VcfStreamReader::records`] would have given, with
+    /// the attributes put since the read put on top.
+    pub fn into_variant(self) -> VariantContext {
+        let SiteRecord {
+            mut variant,
+            raw_info,
+        } = self;
+        if let Some(raw) = raw_info {
+            let added = std::mem::replace(
+                &mut variant.attributes,
+                crate::record_parse::raw_info_attributes(&raw),
+            );
+            for (key, value) in added {
+                crate::record_parse::put(&mut variant.attributes, key, value);
+            }
+        }
+        variant
+    }
+}
+
+/// The iterator [`VcfStreamReader::site_records`] answers.
+pub struct VcfSiteRecords<'a, R>(VcfRecords<'a, R>);
+
+impl<'a, R> VcfSiteRecords<'a, R> {
+    /// [`VcfRecords::skipping`].
+    pub fn skipping(self, skip: impl FnMut(&str) -> bool + 'a) -> Self {
+        VcfSiteRecords(self.0.skipping(skip))
+    }
+}
+
+impl<R: std::io::BufRead> Iterator for VcfSiteRecords<'_, R> {
+    type Item = Result<SiteRecord, StreamError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next_site(true)
     }
 }
 
@@ -517,12 +619,33 @@ pub struct VcfRecords<'a, R> {
     body: BodyDecoder<'a>,
     line: String,
     done: bool,
+    skip: Option<Skip<'a>>,
+}
+
+/// Which data lines [`VcfRecords::skipping`] passes over.
+type Skip<'a> = Box<dyn FnMut(&str) -> bool + 'a>;
+
+impl<'a, R> VcfRecords<'a, R> {
+    /// The same records, less those whose data line `skip` answers `true` for: those are never
+    /// decoded, so a malformed one is not refused, but they are counted, so the line numbers of
+    /// later refusals do not move. `#` lines are not offered to `skip`.
+    pub fn skipping(mut self, skip: impl FnMut(&str) -> bool + 'a) -> Self {
+        self.skip = Some(Box::new(skip));
+        self
+    }
 }
 
 impl<R: std::io::BufRead> Iterator for VcfRecords<'_, R> {
     type Item = Result<VariantContext, StreamError>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        self.next_site(false)
+            .map(|site| site.map(|site| site.variant))
+    }
+}
+
+impl<R: std::io::BufRead> VcfRecords<'_, R> {
+    fn next_site(&mut self, raw_info: bool) -> Option<Result<SiteRecord, StreamError>> {
         while !self.done {
             self.line.clear();
             match self.input.read_line(&mut self.line) {
@@ -533,11 +656,15 @@ impl<R: std::io::BufRead> Iterator for VcfRecords<'_, R> {
                         Some(line) => line.strip_suffix('\r').unwrap_or(line),
                         None => &self.line,
                     };
-                    match self.body.decode(line) {
+                    if !line.starts_with('#') && self.skip.as_mut().is_some_and(|skip| skip(line)) {
+                        self.body.skip();
+                        continue;
+                    }
+                    match self.body.decode_site(line, raw_info) {
                         Ok(None) => continue,
-                        Ok(Some(variant)) => {
+                        Ok(Some(site)) => {
                             self.body.advance(line);
-                            return Some(Ok(variant));
+                            return Some(Ok(site));
                         }
                         Err(error) => {
                             self.done = true;

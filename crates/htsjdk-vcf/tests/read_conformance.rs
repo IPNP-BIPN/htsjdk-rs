@@ -665,3 +665,159 @@ fn the_streaming_reader_reads_what_the_whole_file_reader_reads() {
         }
     }
 }
+
+/// `put` as `parseInfo`'s map has it: a key already there keeps its place and takes the value.
+fn put(attributes: &mut Vec<(String, Value)>, key: &str, value: Value) {
+    match attributes.iter_mut().find(|(k, _)| k == key) {
+        Some(slot) => slot.1 = value,
+        None => attributes.push((key.to_string(), value)),
+    }
+}
+
+/// A [`htsjdk_vcf::reader::SiteRecord`] whose INFO stayed text decodes to the record
+/// `records()` gives, and encodes to what that record encodes to, refusals included, untouched
+/// and with FILTER and INFO edited. `records()` and `encode_into` are the oracle-backed path.
+#[test]
+fn site_records_encode_as_records_do() {
+    use htsjdk_vcf::encoder::VcfEncoder;
+    use htsjdk_vcf::reader::{GenotypeParsing, StreamError, VcfStreamReader};
+    // INFO texts the decoder rewrites, each of which must leave the text path.
+    let info_cases = [
+        "DB=0",
+        "DB",
+        "DP",
+        "DP=",
+        "DP=10;DP=20",
+        "DP=10;AF=0.5",
+        "AF=0.5;DB;DP=10;NOTE=x,y,",
+        "AF=0.5;END=150",
+        "AF=0.5;END=x",
+        "END",
+        "END=1,2",
+        "DP=10;XX=1",
+        "XX",
+        "DP=10;NOTE=a%3Ab",
+        "NOTE=a=b",
+        "A=1;;B=2",
+        "DP=10 ",
+        ".",
+    ];
+    let mut texts: Vec<(String, String)> = read_cases()
+        .into_iter()
+        .chain(read_cases_after_headers())
+        .chain(header_cases())
+        .chain(trip_cases())
+        .map(|(label, text)| (label.to_string(), text))
+        .collect();
+    for (index, info) in info_cases.iter().enumerate() {
+        for version in ["VCFv4.2", "VCFv4.3"] {
+            texts.push((
+                format!("info-{index}-{version}"),
+                samples(
+                    version,
+                    &format!("chr1\t100\t.\tA\tT\t50\tPASS\t{info}\tGT:GQ\t0/1:30\t1|1:40\n"),
+                ),
+            ));
+        }
+    }
+    let mut raw_seen = 0;
+    for (label, text) in &texts {
+        for parsing in [GenotypeParsing::Eager, GenotypeParsing::Deferred] {
+            let Ok(mut eager) = VcfStreamReader::new(text.as_bytes(), parsing) else {
+                continue;
+            };
+            let mut lazy = VcfStreamReader::new(text.as_bytes(), parsing).unwrap();
+            let header = eager.header().clone();
+            let encoder = VcfEncoder::new(&header);
+            let records: Vec<_> = eager.records().collect();
+            let sites: Vec<_> = lazy.site_records().collect();
+            assert_eq!(records.len(), sites.len(), "{label}");
+            for (record, site) in records.into_iter().zip(sites) {
+                let (record, site) = match (record, site) {
+                    (Ok(record), Ok(site)) => (record, site),
+                    (Err(StreamError::Read(a)), Err(StreamError::Read(b))) => {
+                        assert_eq!(a, b, "{label}");
+                        continue;
+                    }
+                    (a, b) => panic!("{label}: {a:?} against {b:?}"),
+                };
+                raw_seen += site.raw_info.is_some() as usize;
+                assert_eq!(site.clone().into_variant(), record, "{label}");
+                for (key, _) in &record.attributes {
+                    assert_eq!(
+                        site.info_value(key),
+                        record
+                            .attributes
+                            .iter()
+                            .rev()
+                            .find(|(k, _)| k == key)
+                            .map(|(_, v)| v.clone()),
+                        "{label} {key}"
+                    );
+                }
+                let (mut record, mut site) = (record, site);
+                for edit in 0..3 {
+                    if edit > 0 {
+                        // Edit both the same way: FILTER, a replaced key, a new key, a removal.
+                        let edits = [
+                            ("DP", Value::Int(7)),
+                            ("NOTE", Value::Str("n".into())),
+                            ("AF", Value::Bool(false)),
+                            ("XX", Value::Str("x".into())),
+                        ];
+                        let keep = if edit == 1 { 3 } else { 4 };
+                        for (key, value) in &edits[..keep] {
+                            put(&mut record.attributes, key, value.clone());
+                            put(&mut site.variant.attributes, key, value.clone());
+                        }
+                        record.filters = Some(vec!["LowQual".into()]);
+                        site.variant.filters = Some(vec!["LowQual".into()]);
+                    }
+                    let (mut a, mut b) = (String::new(), String::new());
+                    let ea = encoder.encode_into(&record, &mut a);
+                    let eb = encoder.encode_site_into(&site, &mut b);
+                    assert_eq!(ea, eb, "{label} edit {edit}");
+                    if ea.is_ok() {
+                        assert_eq!(a, b, "{label} edit {edit}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(raw_seen > 20, "the text path was taken {raw_seen} times");
+}
+
+/// A skipped line is not decoded, so a malformed one is not refused, but it is counted: a later
+/// refusal names the line it names when that line is read and kept.
+#[test]
+fn a_skipped_line_still_counts() {
+    use htsjdk_vcf::reader::{GenotypeParsing, StreamError, VcfStreamReader};
+    let body = |second: &str| {
+        sites(
+            "VCFv4.2",
+            &format!(
+                "chr1\t100\t.\tA\tT\t50\tPASS\tDP=10\n{second}\n\
+                 chr1\t300\t.\tA\tT\t50\tPASS\tDP=10\n\
+                 chr1\ty\t.\tA\tT\t50\tPASS\tDP=10\n"
+            ),
+        )
+    };
+    let message = |record: &Result<_, StreamError>| match record {
+        Err(StreamError::Read(error)) => error.message(),
+        other => panic!("{other:?}"),
+    };
+    let valid = body("chr1\t200\t.\tA\tT\t50\tPASS\tDP=10");
+    let mut whole = VcfStreamReader::new(valid.as_bytes(), GenotypeParsing::Deferred).unwrap();
+    let all: Vec<_> = whole.records().map(|r| r.map(|vc| vc.start)).collect();
+    assert_eq!(all.len(), 4);
+    let malformed = body("chr1\tx\t.\tA\tT\t50\tPASS\tDP=10");
+    let mut reader = VcfStreamReader::new(malformed.as_bytes(), GenotypeParsing::Deferred).unwrap();
+    let kept: Vec<_> = reader
+        .site_records()
+        .skipping(|line| line.starts_with("chr1\tx") || line.starts_with("chr1\t300"))
+        .map(|r| r.map(|site| site.variant.start))
+        .collect();
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[0].as_ref().unwrap(), &100);
+    assert_eq!(message(&kept[1]), message(&all[3]));
+}
