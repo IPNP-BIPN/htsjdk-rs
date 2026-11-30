@@ -208,7 +208,7 @@ impl<'a> VcfEncoder<'a> {
 
         // QUAL
         if vc.has_log10_p_error() {
-            out.push_str(&format_qual_value(vc.phred_scaled_qual()));
+            format_qual_value_into(vc.phred_scaled_qual(), out);
         } else {
             out.push('.');
         }
@@ -484,10 +484,17 @@ fn write_gt_field(
 /// first two decimals round to zero. QUAL 0.001 and QUAL 0 both print `0`, and QUAL 100000.0004
 /// prints `100000`. The format is lossy before the trim and the trim makes it look exact.
 pub fn format_qual_value(qual: f64) -> String {
-    let s = crate::jformat::format_fixed(qual, 2);
-    match s.strip_suffix(".00") {
-        Some(trimmed) => trimmed.to_string(),
-        None => s,
+    let mut out = String::new();
+    format_qual_value_into(qual, &mut out);
+    out
+}
+
+/// [`format_qual_value`], appended to `out`.
+pub fn format_qual_value_into(qual: f64, out: &mut String) {
+    let at = out.len();
+    crate::jformat::format_fixed_into(qual, 2, out);
+    if out[at..].ends_with(".00") {
+        out.truncate(out.len() - 3);
     }
 }
 
