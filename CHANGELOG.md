@@ -13,6 +13,11 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
 
 ### Changed
 
+- **`jmath::math::{log, log10, exp, pow, log1p, expm1}` are fdlibm on every target** (decision
+  0052, the project owner's): output no longer depends on the CPU and equals arm64 Java 17's
+  `Math`, which is `StrictMath` for these six; it may differ from x86-64 Java's intrinsics in the
+  last digit. `strict_math::log10` is new (FDLIBM 5.3 `e_log10.c`); the correctly rounded `log`
+  (decisions 0006 and 0045) is removed. `tests/data/jmath.aarch64.csv.gz` is the arm64 witness.
 - **A multi-interval query no longer drops references a file holds out of dictionary order**,
   diverging from htsjdk 5.0.0 / GATK 4.7.0.0 on purpose, as htsjdk 6.0.0 does (samtools/htsjdk#1877,
   issue #1271). `MultipleIntervalsFilter` walked one cursor over every interval, so on an indexed

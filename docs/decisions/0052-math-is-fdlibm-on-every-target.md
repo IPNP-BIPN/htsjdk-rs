@@ -1,6 +1,7 @@
 # 0052: `jmath::math` is fdlibm on every target
 
 Status: accepted, 2026-11-30, by the project owner's decision.
+Supersedes: [0006](0006-correct-rounding-is-the-target-for-log-and-log10.md) and [0045](0045-a-correctly-rounded-log-may-be-computed-any-way-that-is-certain.md) (`crates/jmath/src/log.rs` is deleted).
 
 ## Context
 
