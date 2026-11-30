@@ -36,7 +36,8 @@
 //! changes the record.
 
 use crate::allele::Allele;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::header::{HeaderLine, LineType, VcfHeader};
 use crate::header_parse::VcfVersion;
@@ -259,15 +260,55 @@ pub fn decode_line(
     decode_line_with(line, header, &InfoTypes::new(header), line_number, version)
 }
 
+/// The header's IDs, looked up for every INFO and FORMAT key of every record (and INFO types per read): a few dozen short
+/// ASCII keys, where SipHash's rounds were a fifth of encoding. FxHash's word step instead.
+/// shortcut: not collision-resistant; a header crafted to collide only slows its own encoding.
+pub(crate) type IdSet = HashSet<String, BuildHasherDefault<IdHasher>>;
+
+#[derive(Default)]
+pub(crate) struct IdHasher(u64);
+
+impl IdHasher {
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+impl Hasher for IdHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        let (words, rest) = bytes.as_chunks::<8>();
+        for word in words {
+            self.add(u64::from_le_bytes(*word));
+        }
+        if !rest.is_empty() {
+            // Byte by byte: a copy of a length known only here is a call to memmove.
+            let word = rest
+                .iter()
+                .rev()
+                .fold(0u64, |word, &byte| word << 8 | byte as u64);
+            self.add(word);
+        }
+    }
+
+    fn write_u8(&mut self, byte: u8) {
+        self.add(byte as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        // The table picks buckets from the low bits, which the multiply leaves weakest.
+        self.0.rotate_left(26)
+    }
+}
+
 /// The declared type of every INFO id in a header, built once per file rather than looked up by
 /// scanning every header line for every INFO key of every record. It owns its ids, so a caller
 /// can keep it beside the header it was built from; it is that header's only.
 #[derive(Debug, Clone)]
-pub struct InfoTypes(HashMap<String, LineType>);
+pub struct InfoTypes(HashMap<String, LineType, BuildHasherDefault<IdHasher>>);
 
 impl InfoTypes {
     pub fn new(header: &VcfHeader) -> Self {
-        let mut types = HashMap::new();
+        let mut types = HashMap::default();
         for line in &header.lines {
             if let HeaderLine::Compound {
                 key, id, line_type, ..
@@ -478,28 +519,63 @@ fn canonical_info<'t>(
     info_types: &InfoTypes,
     version: VcfVersion,
 ) -> Option<Option<&'t str>> {
-    if text.is_empty() || text == MISSING_VALUE || text.bytes().any(|b| b == b'\t' || b == b' ') {
+    if text.is_empty() || text == MISSING_VALUE {
         return None;
     }
     let percent = matches!(
         TextTransformer::for_version(version),
         TextTransformer::PercentEncoded
     );
+    // One pass over the bytes, `info_fields` and the tab, space and `%` checks fused: INFO is most
+    // of a sites-only line. A key stops at `;` or `=`, a value only at `;`.
+    const KEY_STOP: u8 = 1;
+    const VALUE_STOP: u8 = 2;
+    const REFUSE: u8 = 4;
+    const PERCENT: u8 = 8;
+    static CLASS: [u8; 256] = {
+        let mut class = [0u8; 256];
+        class[b';' as usize] = KEY_STOP | VALUE_STOP;
+        class[b'=' as usize] = KEY_STOP;
+        class[b'\t' as usize] = REFUSE;
+        class[b' ' as usize] = REFUSE;
+        class[b'%' as usize] = PERCENT;
+        class
+    };
+    let value_stop = VALUE_STOP | REFUSE | if percent { PERCENT } else { 0 };
+    let bytes = text.as_bytes();
     let mut previous: Option<&str> = None;
     let mut end = None;
-    for (_, key, value) in info_fields(text) {
+    let mut from = 0;
+    loop {
+        let mut at = from;
+        while at < bytes.len() && CLASS[bytes[at] as usize] & (KEY_STOP | REFUSE) == 0 {
+            at += 1;
+        }
+        // Every boundary is at an ASCII byte, so every slice is on a char boundary.
+        let key = &text[from..at];
         if key.is_empty() || previous.is_some_and(|previous| key <= previous) {
             return None;
         }
         previous = Some(key);
+        let value = if at < bytes.len() && bytes[at] == b'=' {
+            let value_from = at + 1;
+            at = value_from;
+            while at < bytes.len() && CLASS[bytes[at] as usize] & value_stop == 0 {
+                at += 1;
+            }
+            Some(&text[value_from..at])
+        } else {
+            None
+        };
+        if at < bytes.len() && bytes[at] != b';' {
+            return None; // a tab, a space, or a `%` under 4.3
+        }
         if key == "END" {
             end = Some(value.unwrap_or(""));
         }
         match value {
             Some(value) => {
-                if value.is_empty()
-                    || (percent && value.contains('%'))
-                    || (value == "0" && info_types.get(key) == Some(LineType::Flag))
+                if value.is_empty() || (value == "0" && info_types.get(key) == Some(LineType::Flag))
                 {
                     return None;
                 }
@@ -510,8 +586,11 @@ fn canonical_info<'t>(
                 }
             }
         }
+        if at == bytes.len() {
+            return Some(end);
+        }
+        from = at + 1;
     }
-    Some(end)
 }
 
 /// What [`raw_site`] proved of a line: where its eight site columns end, and the site.
@@ -968,6 +1047,78 @@ mod find_byte_tests {
                         "{bytes:?} {from} {needle}"
                     );
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod canonical_info_tests {
+    use super::*;
+
+    /// The checks as they were, one by one over `info_fields`: the fused pass must agree.
+    fn reference<'t>(
+        text: &'t str,
+        types: &InfoTypes,
+        version: VcfVersion,
+    ) -> Option<Option<&'t str>> {
+        if text.is_empty() || text == MISSING_VALUE || text.bytes().any(|b| b == b'\t' || b == b' ')
+        {
+            return None;
+        }
+        let percent = matches!(
+            TextTransformer::for_version(version),
+            TextTransformer::PercentEncoded
+        );
+        let (mut previous, mut end): (Option<&str>, _) = (None, None);
+        for (_, key, value) in info_fields(text) {
+            if key.is_empty() || previous.is_some_and(|previous| key <= previous) {
+                return None;
+            }
+            previous = Some(key);
+            if key == "END" {
+                end = Some(value.unwrap_or(""));
+            }
+            match value {
+                Some(v) if v.is_empty() || (percent && v.contains('%')) => return None,
+                Some(v) if v == "0" && types.get(key) == Some(LineType::Flag) => return None,
+                None if types.get(key).is_some_and(|t| t != LineType::Flag) => return None,
+                _ => {}
+            }
+        }
+        Some(end)
+    }
+
+    /// Every text of up to six bytes over the bytes that matter agrees with the reference.
+    #[test]
+    fn fused_pass_is_the_field_walk() {
+        let types = InfoTypes(
+            [
+                ("F", LineType::Flag),
+                ("I", LineType::Integer),
+                ("END", LineType::Integer),
+            ]
+            .into_iter()
+            .map(|(k, t)| (k.to_string(), t))
+            .collect(),
+        );
+        let alphabet = ["F", "I", "END", ";", "=", "%", "\t", " ", "0", ".", "Z"];
+        let mut texts = vec![String::new()];
+        for _ in 0..5 {
+            let longer: Vec<String> = texts
+                .iter()
+                .flat_map(|t| alphabet.iter().map(move |a| format!("{t}{a}")))
+                .collect();
+            texts.extend(longer);
+            texts.dedup();
+        }
+        for text in &texts {
+            for version in [VcfVersion::Vcf4_2, VcfVersion::Vcf4_3] {
+                assert_eq!(
+                    canonical_info(text, &types, version),
+                    reference(text, &types, version),
+                    "{text:?} {version:?}"
+                );
             }
         }
     }

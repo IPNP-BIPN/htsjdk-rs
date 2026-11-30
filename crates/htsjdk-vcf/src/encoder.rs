@@ -22,12 +22,11 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::allele::Allele;
 use crate::header::{HeaderLine, VcfHeader};
 use crate::reader::SiteRecord;
-use crate::record_parse::QualText;
+use crate::record_parse::{IdSet, QualText};
 use crate::variant::{Genotype, Value, VariantContext};
 
 /// Missing-from-header handling, mirroring `allowMissingFieldsInHeader`.
@@ -54,46 +53,6 @@ pub enum EncodeError {
     UnavailableGenotype(String),
     /// A deferred genotype block that did not parse when the encoder needed it (decision 0048).
     Genotypes(crate::genotypes_context::GenotypeError),
-}
-
-/// The header's IDs, looked up for every INFO and FORMAT key of every record: a few dozen short
-/// ASCII keys, where SipHash's rounds were a fifth of encoding. FxHash's word step instead.
-/// shortcut: not collision-resistant; a header crafted to collide only slows its own encoding.
-type IdSet = HashSet<String, BuildHasherDefault<IdHasher>>;
-
-#[derive(Default)]
-struct IdHasher(u64);
-
-impl IdHasher {
-    fn add(&mut self, word: u64) {
-        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
-    }
-}
-
-impl Hasher for IdHasher {
-    fn write(&mut self, bytes: &[u8]) {
-        let (words, rest) = bytes.as_chunks::<8>();
-        for word in words {
-            self.add(u64::from_le_bytes(*word));
-        }
-        if !rest.is_empty() {
-            // Byte by byte: a copy of a length known only here is a call to memmove.
-            let word = rest
-                .iter()
-                .rev()
-                .fold(0u64, |word, &byte| word << 8 | byte as u64);
-            self.add(word);
-        }
-    }
-
-    fn write_u8(&mut self, byte: u8) {
-        self.add(byte as u64);
-    }
-
-    fn finish(&self) -> u64 {
-        // The table picks buckets from the low bits, which the multiply leaves weakest.
-        self.0.rotate_left(26)
-    }
 }
 
 /// What [`VcfEncoder`] looks up in its header for every record: the INFO, FORMAT and FILTER ids

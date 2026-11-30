@@ -439,7 +439,8 @@ impl<'h> BodyDecoder<'h> {
     /// `line` as a [`SiteRecord`] left undecoded, when [`crate::record_parse::raw_site`] proves
     /// decoding it would refuse nothing and encoding it would give its site columns back, and its
     /// genotypes would be deferred anyway; counted as the decode counts it.
-    fn raw_site(&mut self, line: &str) -> Option<SiteRecord> {
+    fn raw_site(&mut self, buffer: &mut String, len: usize) -> Option<SiteRecord> {
+        let line = &buffer[..len];
         let samples = !self.header.samples.is_empty();
         if samples && self.source.is_none() {
             return None;
@@ -448,6 +449,7 @@ impl<'h> BodyDecoder<'h> {
         let site =
             crate::record_parse::raw_site(line, expected, &self.info_types, self.codec_version)?;
         self.line_number += 1;
+        self.advance(line);
         let shared = self.site_shared.get_or_insert_with(|| {
             std::sync::Arc::new(SiteShared {
                 header: self.header.clone(),
@@ -458,7 +460,7 @@ impl<'h> BodyDecoder<'h> {
             })
         });
         Some(SiteRecord {
-            line: line.to_string(),
+            line: take_line(buffer, len),
             cols: site.cols,
             info_kept: site.info_kept,
             qual: site.qual,
@@ -600,7 +602,8 @@ pub struct SiteRecord {
     qual: crate::record_parse::QualText,
     start: i64,
     stop: i64,
-    variant: Option<VariantContext>,
+    // Boxed: the record is moved through the iterators, and is rarely decoded.
+    variant: Option<Box<VariantContext>>,
     /// FILTER set before the record was decoded.
     filters: Option<Option<Vec<String>>>,
     /// INFO put before the record was decoded.
@@ -620,10 +623,10 @@ pub(crate) struct SiteShared {
 
 impl SiteRecord {
     /// A record decoded at the read.
-    fn decoded_at_read(line: &str, variant: VariantContext, info_kept: bool) -> Self {
+    fn decoded_at_read(line: String, variant: VariantContext, info_kept: bool) -> Self {
         let mut tokens = [""; NUM_STANDARD_FIELDS + 1];
         // A decoded line has its eight columns; INFO is only read back when it was kept.
-        let count = crate::record_parse::split_into(line, '\t', &mut tokens, true);
+        let count = crate::record_parse::split_into(&line, '\t', &mut tokens, true);
         let mut cols = [0u32; NUM_STANDARD_FIELDS];
         for (end, column) in cols
             .iter_mut()
@@ -632,13 +635,13 @@ impl SiteRecord {
             *end = (column.as_ptr() as usize - line.as_ptr() as usize + column.len()) as u32;
         }
         SiteRecord {
-            line: line.to_string(),
+            line,
             cols,
             info_kept,
             qual: crate::record_parse::QualText::AsIs,
             start: variant.start,
             stop: variant.stop,
-            variant: Some(variant),
+            variant: Some(Box::new(variant)),
             filters: None,
             puts: Vec::new(),
             shared: None,
@@ -679,7 +682,7 @@ impl SiteRecord {
 
     /// The decoded record, if something has decoded it.
     pub fn decoded(&self) -> Option<&VariantContext> {
-        self.variant.as_ref()
+        self.variant.as_deref()
     }
 
     /// INFO as text, when it was kept so.
@@ -779,7 +782,7 @@ impl SiteRecord {
             }
             // The text left no attribute, so the puts are all there are.
             variant.attributes = std::mem::take(&mut self.puts);
-            self.variant = Some(variant);
+            self.variant = Some(Box::new(variant));
         }
         self.variant.as_mut().expect("decoded just above")
     }
@@ -789,7 +792,7 @@ impl SiteRecord {
     pub fn into_variant(mut self) -> VariantContext {
         self.variant();
         let kept = self.info_kept.then(|| self.column(7).to_string());
-        let mut variant = self.variant.take().expect("decoded just above");
+        let mut variant = *self.variant.take().expect("decoded just above");
         if let Some(raw) = kept {
             let added = std::mem::replace(
                 &mut variant.attributes,
@@ -861,6 +864,14 @@ impl<R: std::io::BufRead> Iterator for VcfRecords<'_, R> {
     }
 }
 
+/// The read buffer's line, handed over rather than copied; the buffer starts again at about its
+/// size, so a site record keeps little more than its line.
+fn take_line(buffer: &mut String, len: usize) -> String {
+    let mut line = std::mem::replace(buffer, String::with_capacity(len + len / 4 + 64));
+    line.truncate(len);
+    line
+}
+
 /// What [`VcfRecords::next_site`] read: a record, or a site record when asked for those.
 enum Next {
     Variant(VariantContext),
@@ -875,25 +886,28 @@ impl<R: std::io::BufRead> VcfRecords<'_, R> {
                 Ok(0) => self.done = true,
                 Ok(_) => {
                     // `str::lines`: a `\n` or a `\r\n` ends a line; a lone `\r` at the end stays.
-                    let line = match self.line.strip_suffix('\n') {
+                    let len = match self.line.strip_suffix('\n') {
                         Some(line) => line.strip_suffix('\r').unwrap_or(line),
                         None => &self.line,
-                    };
+                    }
+                    .len();
+                    let line = &self.line[..len];
                     if !line.starts_with('#') && self.skip.as_mut().is_some_and(|skip| skip(line)) {
                         self.body.skip();
                         continue;
                     }
                     if sites {
-                        if let Some(site) = self.body.raw_site(line) {
-                            self.body.advance(line);
+                        if let Some(site) = self.body.raw_site(&mut self.line, len) {
                             return Some(Ok(Next::Site(site)));
                         }
                     }
+                    let line = &self.line[..len];
                     match self.body.decode_site(line, sites) {
                         Ok(None) => continue,
                         Ok(Some((variant, info_kept))) => {
                             self.body.advance(line);
                             return Some(Ok(if sites {
+                                let line = take_line(&mut self.line, len);
                                 Next::Site(SiteRecord::decoded_at_read(line, variant, info_kept))
                             } else {
                                 Next::Variant(variant)
