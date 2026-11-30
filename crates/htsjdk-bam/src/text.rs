@@ -38,7 +38,9 @@ const FIELD_SEPARATOR: char = '\t';
 
 /// `SAMUtils.phredToFastq`: Phred plus 33.
 pub fn phred_to_fastq(quals: &[u8]) -> String {
-    quals.iter().map(|&q| (q + 33) as char).collect()
+    let mut out = String::with_capacity(quals.len());
+    push_fastq_qualities(&mut out, quals);
+    out
 }
 
 /// Each byte of `bytes` as the char of that code, one string copy when they are ASCII.
@@ -58,7 +60,7 @@ fn push_fastq_qualities(out: &mut String, quals: &[u8]) {
         // SAFETY: every byte pushed is below 128, so ASCII, so UTF-8.
         unsafe { out.as_mut_vec() }.extend(quals.iter().map(|&q| q + 33));
     } else {
-        out.push_str(&phred_to_fastq(quals));
+        out.extend(quals.iter().map(|&q| (q + 33) as char));
     }
 }
 
