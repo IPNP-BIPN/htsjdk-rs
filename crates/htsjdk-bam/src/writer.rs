@@ -84,7 +84,7 @@ pub(crate) fn write_header_binary<W: Write>(
 /// **no** EOF terminator (htsjdk never closes that stream). This is the leading segment of a
 /// block-copy reheader; the copied data blocks and the terminator follow it.
 pub fn write_bam_header_block(header: &SamHeader) -> io::Result<Vec<u8>> {
-    write_bam_header_block_with(header, DEFAULT_COMPRESSION_LEVEL, Deflater::Jdk)
+    write_bam_header_block_with(header, DEFAULT_COMPRESSION_LEVEL, Deflater::default())
 }
 
 /// [`write_bam_header_block`] with the BGZF compression named. That stream takes htsjdk's static
@@ -132,11 +132,16 @@ fn stamp_sort_order(header: &SamHeader) -> SamHeader {
 impl<W: Write> BamWriter<W> {
     /// `BAMFileWriter.writeHeader`: magic, header text, then the binary dictionary.
     ///
-    /// The BGZF underneath takes htsjdk's own defaults: the JDK deflater at level five. A caller
+    /// The BGZF underneath takes htsjdk's own defaults: libdeflate at level five. A caller
     /// running under GATK writes the same records through [`Self::with_compression`], because
     /// GATK replaces the static deflater factory and `GATKConfig` sets the level to two.
     pub fn new(inner: W, header: &SamHeader) -> io::Result<Self> {
-        Self::with_compression(inner, header, DEFAULT_COMPRESSION_LEVEL, Deflater::Jdk)
+        Self::with_compression(
+            inner,
+            header,
+            DEFAULT_COMPRESSION_LEVEL,
+            Deflater::default(),
+        )
     }
 
     /// The same writer with the BGZF compression named, which is the only thing that differs

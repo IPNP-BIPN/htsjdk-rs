@@ -6,7 +6,7 @@
 //! replaces it: everything it writes without `--use-jdk-deflater` is Intel's GKL and not the JDK's
 //! zlib. The framing is identical either way and the bytes are not, so a writer that only knew one
 //! of them could reproduce htsjdk's own output and none of GATK's. [`Deflater`] is that choice,
-//! and [`Deflater::Jdk`] is the default because it is htsjdk's.
+//! and [`Deflater::Libdeflate`] is the default because it is what htsjdk 5.0.0's factory returns.
 //!
 //! Ported from htsjdk 4.2.0
 //! `src/main/java/htsjdk/samtools/util/BlockCompressedOutputStream.java`
@@ -31,9 +31,8 @@ use crate::{
 /// Which implementation deflates a block, which decides its bytes and nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Deflater {
-    /// `java.util.zip.Deflater`, which is htsjdk's own default and what `--use-jdk-deflater` asks
-    /// for.
-    #[default]
+    /// `java.util.zip.Deflater`: htsjdk's factory when libdeflate's native library does not load
+    /// or `samjdk.use_libdeflate` is false.
     Jdk,
     /// Intel's GKL, which GATK installs as the default factory: zlib 1.2.13 carrying Intel's
     /// `deflate_medium` patch above level two, and ISA-L igzip at one and two.
@@ -42,7 +41,8 @@ pub enum Deflater {
     /// libdeflate v1.25, which htsjdk 5.0.0's own `DeflaterFactory` returns whenever its native
     /// library loads (`samjdk.use_libdeflate`, true by default). So it is what Picard 3.5.0 writes
     /// with `USE_JDK_DEFLATER=true`, despite the name: that argument only stops Picard installing
-    /// GKL, and the factory left in place is htsjdk's.
+    /// GKL, and the factory left in place is htsjdk's. The default, as it is htsjdk's.
+    #[default]
     Libdeflate,
 }
 
@@ -300,7 +300,7 @@ impl<W: Write> BgzfWriter<W> {
     }
 
     pub fn with_level(inner: W, level: u32) -> Self {
-        Self::with_deflater(inner, level, Deflater::Jdk)
+        Self::with_deflater(inner, level, Deflater::default())
     }
 
     /// The same writer with the deflater named, which is the only thing that differs between
@@ -667,7 +667,8 @@ mod tests {
             .copied()
             .collect();
 
-        let mut jdk = BgzfWriter::new(Vec::new());
+        let mut jdk =
+            BgzfWriter::with_deflater(Vec::new(), DEFAULT_COMPRESSION_LEVEL, Deflater::Jdk);
         jdk.write_all(&payload).unwrap();
         let jdk = jdk.into_inner().unwrap();
 
@@ -807,7 +808,8 @@ mod tests {
             }
         }
 
-        let mut jdk = BgzfWriter::new(Vec::new());
+        let mut jdk =
+            BgzfWriter::with_deflater(Vec::new(), DEFAULT_COMPRESSION_LEVEL, Deflater::Jdk);
         jdk.write_all(&text).unwrap();
         let mut libdeflate =
             BgzfWriter::with_deflater(Vec::new(), DEFAULT_COMPRESSION_LEVEL, Deflater::Libdeflate);

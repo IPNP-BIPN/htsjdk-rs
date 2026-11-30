@@ -39,6 +39,18 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
 
 ### Changed
 
+- **The default BGZF deflater is libdeflate, as in htsjdk 5.0.0**: `Deflater::default()`, and so
+  `BgzfWriter::new`/`with_level`, `BamWriter::new`, the BAM header block, gather, reheader and the
+  tabix writer, now write libdeflate's bytes. That is what 5.0.0's `DeflaterFactory` returns
+  whenever jlibdeflate loads, and these bytes are identical to `BlockCompressedOutputStream`'s at
+  levels 0 to 9. They cost about 25% less CPU than the JDK zlib port (chr20, 100 MB, level 5:
+  0.42 s against 0.56 s user+sys). Callers that byte-compare against goldens frozen with
+  `-Dsamjdk.use_libdeflate=false` must name `Deflater::Jdk`, as this crate's own suites now do.
+  Oracle-backed by the new `bgzf-libdeflate` and `bai-libdeflate` suites, the only ones run with
+  libdeflate on. The CRAM writer's GZIP blocks were already libdeflate's by default;
+  `cram-negotiation-libdeflate` now shows its tag trials choosing as 5.0.0's do with libdeflate
+  on, where a one-byte block goes to rANS Nx16 rather than GZIP.
+- A `dist` profile (fat LTO, one codegen unit) for shipped binaries: `cargo build --profile dist`.
 - **An empty interior SAM field is 5.0.0's again**: reported through the stringency, so only
   `STRICT` refuses the line on that alone. At `LENIENT` and `SILENT` an empty FLAG, POS, MAPQ, PNEXT
   or TLEN is still fatal, an empty QNAME, CIGAR, SEQ or QUAL is kept and an empty tag is dropped.

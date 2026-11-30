@@ -117,6 +117,31 @@
       ]
     },
     {
+      "id": "bgzf-libdeflate",
+      "title": "BGZF blocks, htsjdk 5.0.0's default deflater",
+      "status": "oracle-backed",
+      "harness": "tools/bgzf-conformance",
+      "why": "htsjdk 5.0.0 deflates with libdeflate whenever its native library loads, and BgzfWriter's default follows it. The image turns libdeflate off for every other suite (decision 0047), so this one turns it back on.",
+      "java_props": [
+        "-Dsamjdk.use_libdeflate=true"
+      ],
+      "compare": {
+        "mode": "regex",
+        "pattern": "\\(\"(\\w+)\", (\\d+), (\\d+), \"([0-9a-f]{32})\"\\)",
+        "key_groups": [
+          0,
+          1
+        ],
+        "why": "The corpus is a literal array in the Rust test rather than a .txt.gz, so both sides are read with the same pattern; only the shared cases are compared, since the test carries cases the dump does not emit."
+      },
+      "cases": [
+        {
+          "dump": "B",
+          "golden": "crates/htsjdk-bgzf/tests/data/bgzf_libdeflate.txt"
+        }
+      ]
+    },
+    {
       "id": "bgzf-termination",
       "title": "BGZF file termination",
       "status": "oracle-backed",
@@ -470,6 +495,25 @@
         {
           "dump": "BaiDump",
           "golden": "crates/htsjdk-bam/tests/data/bai.txt.gz"
+        }
+      ]
+    },
+    {
+      "id": "bai-libdeflate",
+      "title": "BAM index (write side), htsjdk 5.0.0's default deflater",
+      "status": "oracle-backed",
+      "harness": "tools/bam-conformance",
+      "why": "BamWriter::new deflates as htsjdk 5.0.0 does by default, with libdeflate, and a BAI records block addresses, so the index follows the deflater as the BAM does. The image turns libdeflate off for every other suite (decision 0047); this one turns it back on.",
+      "java_props": [
+        "-Dsamjdk.use_libdeflate=true"
+      ],
+      "compare": {
+        "mode": "keyed"
+      },
+      "cases": [
+        {
+          "dump": "BaiDump",
+          "golden": "crates/htsjdk-bam/tests/data/bai_libdeflate.txt.gz"
         }
       ]
     },
@@ -1504,6 +1548,25 @@
           "dump": "CramNegotiationDump",
           "golden": "crates/htsjdk-cram/tests/data/cram_negotiation.txt.gz",
           "why": "54 rows: thirty-two data series with the encoding the default strategy gives each, seven compressor choices with both trial candidates' lengths on every row including one tie, eleven tag encodings covering every type and both branches of the two variable-width ones, and four tag dictionaries with the index each record was given. From the pinned container on a real x86-64 runner, published as the golden-pending artefact of run 31205053028, and byte for byte what an Apple Silicon laptop produced. That includes the gzip lengths, so the JDK's zlib gives the same output size on both machines even though nothing here reproduces its bytes. Regenerated under htsjdk 5.0.0 from run 39729700778 of htsjdk-rs #271."
+        }
+      ]
+    },
+    {
+      "id": "cram-negotiation-libdeflate",
+      "title": "CRAM codec negotiation, htsjdk 5.0.0's default deflater",
+      "status": "oracle-backed",
+      "harness": "tools/cram-conformance",
+      "why": "A tag's trial compares GZIP's length with rANS Nx16's, so the deflater can move the choice: under libdeflate, htsjdk 5.0.0's default, a one-byte block goes to rANS Nx16 where the JDK's zlib keeps it on GZIP. The CRAM writer deflates with libdeflate by default, so its choices are checked against 5.0.0 with libdeflate on. The image turns libdeflate off for every other suite (decision 0047); this one turns it back on.",
+      "java_props": [
+        "-Dsamjdk.use_libdeflate=true"
+      ],
+      "compare": {
+        "mode": "lines"
+      },
+      "cases": [
+        {
+          "dump": "CramNegotiationDump",
+          "golden": "crates/htsjdk-cram/tests/data/cram_negotiation_libdeflate.txt.gz"
         }
       ]
     },

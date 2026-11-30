@@ -54,7 +54,7 @@ fn md5_hex(bytes: &[u8]) -> String {
 }
 
 fn bgzf(input: &[u8], level: u32) -> Vec<u8> {
-    let mut w = BgzfWriter::with_level(Vec::new(), level);
+    let mut w = BgzfWriter::with_deflater(Vec::new(), level, htsjdk_bgzf::Deflater::Jdk);
     w.write_all(input).unwrap();
     w.into_inner().unwrap()
 }
@@ -125,4 +125,35 @@ fn matches_htsjdk_block_compressed_output_stream() {
         checked += 1;
     }
     assert_eq!(checked, 35, "expected 35 golden vectors");
+}
+
+/// The default writer against `B.java` under htsjdk 5.0.0 as it ships, `samjdk.use_libdeflate`
+/// left true: libdeflate's bytes, at every level the dump writes.
+#[test]
+fn the_default_writer_matches_htsjdk_5_0_0_with_libdeflate() {
+    let golden = include_str!("data/bgzf_libdeflate.txt");
+    let mut checked = 0usize;
+    for line in golden.lines() {
+        let fields: Vec<&str> = line
+            .trim()
+            .trim_start_matches('(')
+            .trim_end_matches("),")
+            .split(", ")
+            .collect();
+        let (name, level, len) = (
+            fields[0].trim_matches('"'),
+            fields[1].parse().unwrap(),
+            fields[2].parse().unwrap(),
+        );
+        let mut w = BgzfWriter::with_level(Vec::new(), level);
+        w.write_all(&payload(name)).unwrap();
+        let out = w.into_inner().unwrap();
+        assert_eq!(
+            (out.len(), md5_hex(&out).as_str()),
+            (len, fields[3].trim_matches('"')),
+            "`{name}` at level {level}"
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 35);
 }

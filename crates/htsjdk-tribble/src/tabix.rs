@@ -357,11 +357,11 @@ impl TabixIndex {
     /// part of the file: `close` writes it, and a reader that checks termination refuses a file
     /// without it.
     ///
-    /// The deflater is htsjdk's own, which is the JDK's. A caller running under GATK writes the
+    /// The deflater is htsjdk's own, libdeflate in 5.0.0. A caller running under GATK writes the
     /// same body through [`Self::write_with`], because GATK replaces the static factory and every
     /// byte after the framing differs.
     pub fn write(&self) -> Vec<u8> {
-        self.write_with(Deflater::Jdk)
+        self.write_with(Deflater::default())
     }
 
     /// The same file with the deflater named. See [`htsjdk_bgzf::Deflater`].
