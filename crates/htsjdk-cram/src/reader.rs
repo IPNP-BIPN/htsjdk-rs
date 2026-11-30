@@ -34,7 +34,6 @@ use htsjdk_bam::header::SamHeader;
 use htsjdk_bam::record::BamRecord;
 use htsjdk_bam::tag::{Tag, TagValue, Tags};
 use md5::{Digest, Md5};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// `CRAMCompressionRecord.DEFAULT_QUALITY_SCORE`, `'?' - '!'`.
@@ -48,6 +47,21 @@ const NO_READGROUP_ID: i32 = -1;
 pub trait ReferenceSource {
     /// The whole sequence, uppercased, or `None` when the source has no such sequence.
     fn sequence_bases(&mut self, name: &str) -> Option<Arc<Vec<u8>>>;
+
+    /// Bases `start..start + length` of the sequence, zero-based and cut at its end, with the
+    /// sequence's length: `getReferenceBasesByRegion`'s copy, for a source that need not hold
+    /// the whole sequence to give it. `None` as [`Self::sequence_bases`].
+    fn region_bases(
+        &mut self,
+        name: &str,
+        start: usize,
+        length: usize,
+    ) -> Option<(Vec<u8>, usize)> {
+        let all = self.sequence_bases(name)?;
+        let from = start.min(all.len());
+        let end = all.len().min(start.saturating_add(length));
+        Some((all[from..end.max(from)].to_vec(), all.len()))
+    }
 
     /// What the source throws instead of answering, for one that never has a sequence:
     /// `CRAMLazyReferenceSource`'s `IllegalArgumentException`. `None` for a source that answers
@@ -86,34 +100,118 @@ impl ReferenceSource for NoReference {
 ///
 /// `ReferenceSequenceFileFactory` hands back an unindexed file when there is no `.fai`, and
 /// `findBasesByName` answers nothing for one, so a FASTA without its index finds no sequence.
+///
+/// htsjdk holds the last sequence it handed out and lets the garbage collector take the others,
+/// so what it keeps is not part of any answer. Here a reader's regions come from windows of at
+/// least [`FastaReference::WINDOW`] bases rather than whole sequences, a writer's whole sequences
+/// are kept whole, and the least recently used are dropped past a budget of bases, never the
+/// last one used. Either way the bases are the sequence's, uppercased, so the answers are the
+/// same.
 pub struct FastaReference {
     fasta: Option<htsjdk_bam::fasta_index::IndexedFasta<htsjdk_bam::fasta_index::PositionalFile>>,
-    cache: HashMap<String, Arc<Vec<u8>>>,
+    /// Most recently used last.
+    cache: Vec<Cached>,
+    budget: usize,
+}
+
+/// Bases `start..` of a sequence, uppercased; the whole sequence when `start` is 0 and `whole`.
+struct Cached {
+    name: String,
+    start: usize,
+    whole: bool,
+    bases: Arc<Vec<u8>>,
 }
 
 impl FastaReference {
+    /// The fewest bases read for a region.
+    pub const WINDOW: usize = 1 << 20;
+    /// How many bases are kept, unless one sequence alone is more.
+    pub const DEFAULT_BUDGET: usize = 256 << 20;
+
     pub fn open(path: &std::path::Path) -> Self {
         Self {
             fasta: htsjdk_bam::fasta_index::IndexedFasta::open(path).ok(),
-            cache: HashMap::new(),
+            cache: Vec::new(),
+            budget: Self::DEFAULT_BUDGET,
         }
+    }
+
+    /// The same reference keeping at most `bases` bases besides the last ones used.
+    pub fn with_budget(mut self, bases: usize) -> Self {
+        self.budget = bases;
+        self
+    }
+
+    /// The bases of 1-based `[start, stop]`, uppercased as `addToCache` does in place.
+    fn read(&mut self, name: &str, start: i64, stop: i64) -> Option<Vec<u8>> {
+        // `getSequence`, which throws for a contig the index lacks; `findBasesByName` swallows it.
+        // shortcut: a FASTA damaged outside the windows read is not refused, where htsjdk reading
+        // the whole sequence would be; a reader would need to read it all to find out.
+        let mut bases = self.fasta.as_mut()?.query(name, start, stop).ok()?;
+        bases.make_ascii_uppercase();
+        Some(bases)
+    }
+
+    /// Keeps `entry` as the most recent, dropping the oldest past the budget.
+    fn keep(&mut self, entry: Cached) -> Arc<Vec<u8>> {
+        let bases = Arc::clone(&entry.bases);
+        self.cache.push(entry);
+        let mut held: usize = self.cache.iter().map(|c| c.bases.len()).sum();
+        while held > self.budget && self.cache.len() > 1 {
+            held -= self.cache.remove(0).bases.len();
+        }
+        bases
+    }
+
+    fn touch(&mut self, at: usize) -> &Cached {
+        let entry = self.cache.remove(at);
+        self.cache.push(entry);
+        self.cache.last().unwrap()
     }
 }
 
 impl ReferenceSource for FastaReference {
     fn sequence_bases(&mut self, name: &str) -> Option<Arc<Vec<u8>>> {
-        if let Some(bases) = self.cache.get(name) {
-            return Some(Arc::clone(bases));
+        if let Some(at) = self.cache.iter().position(|c| c.whole && c.name == name) {
+            return Some(Arc::clone(&self.touch(at).bases));
         }
-        let fasta = self.fasta.as_mut()?;
-        let size = fasta.index().get(name)?.size as i64;
-        // `getSequence`, which throws for a contig the index lacks; `findBasesByName` swallows it.
-        let mut bases = fasta.query(name, 1, size).ok()?;
-        // `addToCache` uppercases in place, and every later fetch is of the uppercased copy.
-        bases.make_ascii_uppercase();
-        let bases = Arc::new(bases);
-        self.cache.insert(name.to_string(), Arc::clone(&bases));
-        Some(bases)
+        let size = self.fasta.as_ref()?.index().get(name)?.size as i64;
+        let bases = self.read(name, 1, size)?;
+        Some(self.keep(Cached {
+            name: name.to_string(),
+            start: 0,
+            whole: true,
+            bases: Arc::new(bases),
+        }))
+    }
+
+    fn region_bases(
+        &mut self,
+        name: &str,
+        start: usize,
+        length: usize,
+    ) -> Option<(Vec<u8>, usize)> {
+        let size = self.fasta.as_ref()?.index().get(name)?.size as usize;
+        let from = start.min(size);
+        let end = size.min(start.saturating_add(length)).max(from);
+        let covers =
+            |c: &Cached| c.name == name && c.start <= from && end <= c.start + c.bases.len();
+        let window = match self.cache.iter().position(covers) {
+            Some(at) => self.touch(at),
+            None => {
+                let stop = size.min(from.saturating_add(length.max(Self::WINDOW)));
+                let bases = self.read(name, from as i64 + 1, stop as i64)?;
+                self.keep(Cached {
+                    name: name.to_string(),
+                    start: from,
+                    whole: from == 0 && stop == size,
+                    bases: Arc::new(bases),
+                });
+                self.cache.last().unwrap()
+            }
+        };
+        let bases = window.bases[from - window.start..end - window.start].to_vec();
+        Some((bases, size))
     }
 }
 
@@ -221,7 +319,11 @@ impl ReferenceRegion {
         if let Some(message) = source.refusal(&sequence.name) {
             return Err(CramError::IllegalArgument(message));
         }
-        let Some(all) = source.sequence_bases(&sequence.name) else {
+        let Some((bases, size)) = source.region_bases(
+            &sequence.name,
+            zero_based_start as usize,
+            length.max(0) as usize,
+        ) else {
             self.valid = false;
             return Err(CramError::IllegalArgument(format!(
                 "Failure getting reference bases for sequence {}",
@@ -230,16 +332,13 @@ impl ReferenceRegion {
         };
         // `ReferenceSource.getReferenceBasesByRegion`, against the bases rather than the
         // dictionary's length.
-        if zero_based_start as usize >= all.len() {
+        if zero_based_start as usize >= size {
             return Err(CramError::IllegalArgument(format!(
                 "Requested start {zero_based_start} is beyond the sequence length {}",
                 sequence.name
             )));
         }
-        let end = all
-            .len()
-            .min(zero_based_start as usize + length.max(0) as usize);
-        self.bases = all[zero_based_start as usize..end].to_vec();
+        self.bases = bases;
         self.start = zero_based_start;
         self.length = self.bases.len() as i32;
         self.valid = true;
@@ -1379,4 +1478,75 @@ fn tag_value(kind: u8, bytes: &[u8]) -> Result<TagValue, String> {
         }
         other => return Err(format!("Unrecognized tag type: {}", other as char)),
     })
+}
+
+#[cfg(test)]
+mod fasta_reference_tests {
+    use super::{FastaReference, ReferenceSource};
+
+    /// Windows, whole sequences and evictions answer as the whole sequence, uppercased, sliced:
+    /// over a sequence longer than a window and two short ones, requests alternating between them,
+    /// under budgets that keep everything, one window, or nothing but the last.
+    #[test]
+    fn every_region_is_the_whole_sequence_s() {
+        let dir = std::env::temp_dir().join(format!("fasta-reference-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut state = 99u64;
+        let mut next = move |bound: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % bound
+        };
+        let sizes = [
+            ("long", FastaReference::WINDOW * 5 / 2 + 7),
+            ("a", 3001),
+            ("b", 59),
+        ];
+        let (mut fasta, mut fai, mut whole) = (Vec::new(), String::new(), Vec::new());
+        for (name, size) in sizes {
+            fasta.extend_from_slice(format!(">{name}\n").as_bytes());
+            let location = fasta.len();
+            let bases: Vec<u8> = (0..size)
+                .map(|_| b"ACGTNacgtn"[next(10) as usize])
+                .collect();
+            for line in bases.chunks(60) {
+                fasta.extend_from_slice(line);
+                fasta.push(b'\n');
+            }
+            fai.push_str(&format!("{name}\t{size}\t{location}\t60\t61\n"));
+            whole.push((name, bases.to_ascii_uppercase()));
+        }
+        let path = dir.join("ref.fa");
+        std::fs::write(&path, &fasta).unwrap();
+        std::fs::write(dir.join("ref.fa.fai"), fai).unwrap();
+
+        for budget in [usize::MAX, FastaReference::WINDOW, 0] {
+            let mut reference = FastaReference::open(&path).with_budget(budget);
+            for i in 0..400 {
+                let (name, bases) = &whole[next(3) as usize];
+                let start = next(bases.len() as u64 + 10) as usize;
+                let length = next(if i % 7 == 0 {
+                    3 * FastaReference::WINDOW as u64
+                } else {
+                    5000
+                }) as usize;
+                let end = bases.len().min(start + length).max(start.min(bases.len()));
+                let want = bases[start.min(bases.len())..end].to_vec();
+                assert_eq!(
+                    reference.region_bases(name, start, length),
+                    Some((want, bases.len())),
+                    "{name} {start} {length}, budget {budget}"
+                );
+                if i % 50 == 0 {
+                    assert_eq!(
+                        reference.sequence_bases(name).unwrap().as_slice(),
+                        &bases[..]
+                    );
+                }
+            }
+            assert_eq!(reference.region_bases("missing", 0, 10), None);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
