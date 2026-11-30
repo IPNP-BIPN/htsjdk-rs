@@ -644,6 +644,46 @@ impl Tags {
         }
     }
 
+    /// [`Self::with_str`] of several tags in one walk of the block: `f` of the string each tag
+    /// holds, in the order asked. A caller reading three tags of every record walks it once, not
+    /// three times. `f` runs holding the record's lock, so it must not reach these tags again.
+    pub fn with_strs<const N: usize, T>(
+        &self,
+        tags: [Tag; N],
+        f: impl FnOnce([Option<&str>; N]) -> T,
+    ) -> T {
+        let mut f = Some(f);
+        let in_block = self.with_unread(|block, raw| {
+            let f = f.take().expect("taken once");
+            let texts = locate_all(block, raw, tags).map(|found| match found {
+                Some((b'Z', at)) => {
+                    let mut cursor = Cursor { bytes: block, at };
+                    let bytes = cursor
+                        .null_terminated_bytes()
+                        .expect("a block is kept only once it was walked");
+                    Some(if bytes.is_ascii() {
+                        // SAFETY: ASCII is UTF-8.
+                        Cow::Borrowed(unsafe { std::str::from_utf8_unchecked(bytes) })
+                    } else {
+                        Cow::Owned(bytes.iter().map(|b| *b as char).collect::<String>())
+                    })
+                }
+                _ => None,
+            });
+            f(texts.each_ref().map(|text| text.as_deref()))
+        });
+        match in_block {
+            Some(answer) => answer,
+            None => {
+                let f = f.take().expect("the block did not take it");
+                f(tags.map(|tag| match self.get(tag) {
+                    Some(TagValue::Str(text)) => Some(text.as_str()),
+                    _ => None,
+                }))
+            }
+        }
+    }
+
     fn look_up(entries: &[(Tag, TagValue)], tag: Tag) -> Option<&TagValue> {
         entries
             .binary_search_by_key(&tag, |(t, _)| *t)
@@ -1018,7 +1058,6 @@ fn locate(block: &[u8], raw: bool, wanted: Tag) -> Option<(u8, usize)> {
     if !raw {
         return locate_in_canonical(block, wanted);
     }
-    let vouched = "a block is kept only once it was walked";
     let (mut at, mut found) = (0, None);
     while at < block.len() {
         let tag = Tag(i16::from_le_bytes([block[at], block[at + 1]]));
@@ -1027,14 +1066,48 @@ fn locate(block: &[u8], raw: bool, wanted: Tag) -> Option<(u8, usize)> {
         if tag == wanted {
             found = Some((ty, at));
         }
-        at += match ty {
-            b'Z' | b'H' => nul_at(&block[at..]).expect(vouched) + 1,
-            b'B' if block[at] == b'F' => {
-                let length: [u8; 4] = block[at + 1..at + 5].try_into().expect("four");
-                5 + 4 * u32::from_le_bytes(length) as usize
+        at += raw_value_width(block, at, ty);
+    }
+    found
+}
+
+/// How many bytes the value of type `ty` at `at` takes in a block [`walk_checked`] went over.
+fn raw_value_width(block: &[u8], at: usize, ty: u8) -> usize {
+    let vouched = "a block is kept only once it was walked";
+    match ty {
+        b'Z' | b'H' => nul_at(&block[at..]).expect(vouched) + 1,
+        b'B' if block[at] == b'F' => {
+            let length: [u8; 4] = block[at + 1..at + 5].try_into().expect("four");
+            5 + 4 * u32::from_le_bytes(length) as usize
+        }
+        _ => canonical_value_width(block, at, ty).expect(vouched),
+    }
+}
+
+/// [`locate`] of each of `wanted` in one walk: the last of each name in a `raw` block, which in a
+/// canonical one is the only one.
+fn locate_all<const N: usize>(
+    block: &[u8],
+    raw: bool,
+    wanted: [Tag; N],
+) -> [Option<(u8, usize)>; N] {
+    let mut found = [None; N];
+    // Past the greatest tag wanted, a canonical block holds none of them.
+    let last = wanted.iter().copied().max();
+    let mut at = 0;
+    while at < block.len() {
+        let tag = Tag(i16::from_le_bytes([block[at], block[at + 1]]));
+        let ty = block[at + 2];
+        at += 3;
+        if !raw && last.is_some_and(|last| tag > last) {
+            break;
+        }
+        for (want, slot) in wanted.iter().zip(found.iter_mut()) {
+            if *want == tag {
+                *slot = Some((ty, at));
             }
-            _ => canonical_value_width(block, at, ty).expect(vouched),
-        };
+        }
+        at += raw_value_width(block, at, ty);
     }
     found
 }
@@ -1693,6 +1766,42 @@ mod tests {
             assert_eq!(listed.with_str(tag, |s| s.map(str::to_string)), expected);
             // Neither left a list behind: the block still answers.
             assert_eq!(string(&lazy), expected);
+        }
+    }
+
+    #[test]
+    fn with_strs_answers_as_with_str_does_for_each_tag() {
+        let tag = |name: &[u8; 2]| Tag(i16::from_le_bytes(*name));
+        let mut canonical = Vec::new();
+        let mut made = Tags::new();
+        made.insert(tag(b"RG"), TagValue::Str("rg1".into()));
+        made.insert(tag(b"MC"), TagValue::Str("76M".into()));
+        made.insert(tag(b"NM"), TagValue::Int(2));
+        made.write(&mut canonical).unwrap();
+        let blocks: [&[u8]; 4] = [
+            b"XAZsome-longer-value\0RGZrg\xE91\0AMc\x05NMc\x01",
+            // A repeated tag: the last is the one the list keeps.
+            b"RGZfirst\0MCZ5M\0RGZsecond\0",
+            b"NMi\x01\0\0\0DTZSQ\0RGZx\0",
+            &canonical,
+        ];
+        let wanted = [
+            tag(b"RG"),
+            tag(b"MC"),
+            tag(b"DT"),
+            tag(b"NM"),
+            tag(b"RG"),
+            tag(b"ZZ"),
+        ];
+        for block in blocks {
+            for tags in [
+                Tags::read_lazily(block, b"").unwrap(),
+                Tags::read(block).unwrap(),
+            ] {
+                let one_by_one = wanted.map(|t| tags.with_str(t, |s| s.map(str::to_string)));
+                let at_once = tags.with_strs(wanted, |texts| texts.map(|s| s.map(str::to_string)));
+                assert_eq!(at_once, one_by_one);
+            }
         }
     }
 
