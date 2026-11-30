@@ -283,6 +283,25 @@ pub struct BgzfWriter<W: Write> {
     addresses: Vec<u64>,
 }
 
+/// The answer for a block in flight. A writer on one of rayon's own workers runs pool jobs while
+/// it waits, its blocks among them: blocking there would deadlock a one-thread pool, or a pool
+/// whose every worker is a writer waiting.
+fn wait_for(
+    answer: &mpsc::Receiver<io::Result<DeflatedBlock>>,
+) -> Option<io::Result<DeflatedBlock>> {
+    loop {
+        match answer.try_recv() {
+            Ok(deflated) => return Some(deflated),
+            Err(mpsc::TryRecvError::Disconnected) => return None,
+            Err(mpsc::TryRecvError::Empty) => match rayon::yield_now() {
+                Some(rayon::Yield::Executed) => {}
+                // Off the pool, or nothing left to run here: the block is on another worker.
+                _ => return answer.recv().ok(),
+            },
+        }
+    }
+}
+
 /// A block waiting for its worker, and where to send the answer.
 struct GatheredBlock {
     block: Vec<u8>,
@@ -424,7 +443,7 @@ impl<W: Write> BgzfWriter<W> {
         }
         while let Some(oldest) = self.in_flight.front() {
             let deflated = if all || self.in_flight.len() > self.max_in_flight {
-                oldest.recv().ok()
+                wait_for(oldest)
             } else {
                 match oldest.try_recv() {
                     Ok(deflated) => Some(deflated),
@@ -878,8 +897,7 @@ mod tests {
             (writer.into_inner().unwrap(), pointers)
         }
 
-        // Not 1: installed on a one-thread pool, the writer would wait on the only worker it has.
-        let pools: Vec<_> = [2, 4, 8]
+        let pools: Vec<_> = [1, 4, 8]
             .map(|threads| {
                 rayon::ThreadPoolBuilder::new()
                     .num_threads(threads)
@@ -908,5 +926,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Writers on rayon's own workers finish, however few workers there are: one writer on a
+    /// one-thread pool, and four writers at once on a two-thread pool, every worker a writer.
+    #[test]
+    fn writers_on_the_pool_s_own_workers_do_not_deadlock() {
+        let payload: Vec<u8> = (0..3_000_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let serial = {
+            let mut writer = BgzfWriter::new(Vec::new()).parallel(false);
+            writer.write_all(&payload).unwrap();
+            writer.into_inner().unwrap()
+        };
+        let (done, finished) = mpsc::channel();
+        let expected = serial.clone();
+        std::thread::spawn(move || {
+            let write = || {
+                let mut writer = BgzfWriter::new(Vec::new()).parallel(true);
+                writer.write_all(&payload).unwrap();
+                writer.into_inner().unwrap()
+            };
+            let one = rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .unwrap();
+            assert!(one.install(write) == expected, "one thread");
+            let two = rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .build()
+                .unwrap();
+            let all: Vec<Vec<u8>> = two.install(|| {
+                use rayon::prelude::*;
+                (0..4).into_par_iter().map(|_| write()).collect()
+            });
+            assert!(all.iter().all(|bytes| *bytes == expected), "four writers");
+            done.send(()).unwrap();
+        });
+        finished
+            .recv_timeout(std::time::Duration::from_secs(120))
+            .expect("the writers finished");
     }
 }
