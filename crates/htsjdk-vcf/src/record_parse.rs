@@ -314,7 +314,11 @@ fn parse_vcf_line(
 
     // The reference is upper-cased before anything looks at it, so a lower-case REF is not an
     // error, it is silently rewritten.
-    let reference = parts[3].to_uppercase();
+    let reference = if parts[3].is_ascii() {
+        parts[3].to_ascii_uppercase()
+    } else {
+        parts[3].to_uppercase()
+    };
     let alts = parts[4];
 
     let log10_p_error = parse_qual(parts[5])?;
@@ -348,12 +352,18 @@ fn parse_vcf_line(
         }
     }
 
-    let mut variant = VariantContext::new(&contig, pos, alleles);
-    variant.id = id;
-    variant.stop = stop;
-    variant.log10_p_error = log10_p_error;
-    variant.filters = filters;
-    variant.attributes = attributes;
+    // `VariantContext::new` with every field set, the strings moved rather than copied.
+    let variant = VariantContext {
+        contig,
+        start: pos,
+        stop,
+        id,
+        alleles,
+        log10_p_error,
+        filters,
+        attributes,
+        genotypes: Default::default(),
+    };
 
     Ok(DecodedRecord {
         variant,
@@ -460,6 +470,7 @@ fn parse_info(
         ));
     }
 
+    attributes.reserve(1 + text.bytes().filter(|&b| b == b';').count());
     for field in text.split(';') {
         let (key, value) = match field.find('=') {
             Some(equals) => {
@@ -468,7 +479,7 @@ fn parse_info(
                 if !raw.contains(',') {
                     let decoded = transformer.decode(raw);
                     // A declared Flag written as `KEY=0` is dropped rather than stored.
-                    if info_types.get(&key) == Some(LineType::Flag) && decoded == "0" {
+                    if decoded == "0" && info_types.get(&key) == Some(LineType::Flag) {
                         continue;
                     }
                     (key, Value::Str(decoded))

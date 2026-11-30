@@ -44,34 +44,41 @@ impl Value {
     /// `VCFEncoder.formatVCFField`. `None` means the field is dropped entirely, which only a
     /// `false` boolean produces.
     pub fn format(&self) -> Option<String> {
+        let mut out = String::new();
+        self.format_into(&mut out).then_some(out)
+    }
+
+    /// [`Self::format`] appended to `out`: `false`, with nothing appended, where it is `None`.
+    pub fn format_into(&self, out: &mut String) -> bool {
         match self {
-            Value::Missing => Some(".".to_string()),
-            Value::Double(d) => Some(format_vcf_double(*d)),
+            Value::Missing => out.push('.'),
+            Value::Double(d) => out.push_str(&format_vcf_double(*d)),
             // Empty string for true, dropped for false. The empty string is what makes a flag
             // print as a bare key with no '='.
-            Value::Bool(b) => {
-                if *b {
-                    Some(String::new())
-                } else {
-                    None
-                }
-            }
+            Value::Bool(b) => return *b,
             Value::List(items) => {
                 if items.is_empty() {
                     // formatVCFField(null), i.e. ".", not an empty string.
-                    return Some(".".to_string());
+                    out.push('.');
                 }
-                let parts: Vec<String> = items
-                    .iter()
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
                     // A nested null formats as "."; a nested false boolean would append the
                     // literal "null" in Java, which no caller produces, so it is not modelled.
-                    .map(|v| v.format().unwrap_or_else(|| ".".to_string()))
-                    .collect();
-                Some(parts.join(","))
+                    if !item.format_into(out) {
+                        out.push('.');
+                    }
+                }
             }
-            Value::Int(i) => Some(i.to_string()),
-            Value::Str(s) => Some(s.clone()),
+            Value::Int(i) => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "{i}");
+            }
+            Value::Str(s) => out.push_str(s),
         }
+        true
     }
 }
 

@@ -21,11 +21,11 @@
 //! compares to the length, which also makes the *empty string* a missing value.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use crate::allele::Allele;
 use crate::header::{HeaderLine, VcfHeader};
-use crate::variant::{Genotype, VariantContext};
+use crate::variant::{Genotype, Value, VariantContext};
 
 /// Missing-from-header handling, mirroring `allowMissingFieldsInHeader`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -217,17 +217,19 @@ impl<'a> VcfEncoder<'a> {
         self.append_filter_string(vc, out)?;
         out.push('\t');
 
-        // INFO. The TreeMap is the ordering: keys come out in ASCII order. The keys are borrowed
-        // from the record rather than cloned into the map, which is the same order over the same
-        // strings.
-        let mut info: BTreeMap<&str, String> = BTreeMap::new();
-        for (key, value) in &vc.attributes {
+        // INFO. The TreeMap is the ordering: keys come out in ASCII order, the last value put for
+        // a key winning and a dropped one (`false`) not put at all. A stable sort of the borrowed
+        // entries is that map, without building it or copying a value.
+        for (key, _) in &vc.attributes {
             self.check_header(self.ids.info_ids.contains(key.as_str()), key, "INFO", vc)?;
-            if let Some(text) = value.format() {
-                info.insert(key.as_str(), text);
-            }
         }
-        self.write_info_string(&info, out);
+        let mut info: Vec<(&str, &Value)> = vc
+            .attributes
+            .iter()
+            .map(|(key, value)| (key.as_str(), value))
+            .collect();
+        info.sort_by(|a, b| a.0.cmp(b.0));
+        write_info_string(&info, out);
 
         // FORMAT and the sample columns.
         //
@@ -313,26 +315,6 @@ impl<'a> VcfEncoder<'a> {
     /// `VCFCompoundHeaderLine.validate` for every type but `Flag`, so the guard is reachable
     /// only for lines that are flags already. Verified against the oracle, which throws
     /// `Invalid count number, with fixed count the number should be 1 or higher` on the attempt.
-    fn write_info_string(&self, info: &BTreeMap<&str, String>, out: &mut String) {
-        if info.is_empty() {
-            out.push('.');
-            return;
-        }
-        let mut first = true;
-        for (key, value) in info {
-            if first {
-                first = false;
-            } else {
-                out.push(';');
-            }
-            out.push_str(key);
-            if !value.is_empty() {
-                out.push('=');
-                out.push_str(value);
-            }
-        }
-    }
-
     /// `appendGenotypeData`.
     ///
     /// The samples come from the **header**, in header order, not from the record. A record
@@ -495,6 +477,39 @@ pub fn format_qual_value_into(qual: f64, out: &mut String) {
     crate::jformat::format_fixed_into(qual, 2, out);
     if out[at..].ends_with(".00") {
         out.truncate(out.len() - 3);
+    }
+}
+
+/// `writeInfoString` over the entries sorted by key: of each run of one key, the last that is not
+/// dropped; `.` when nothing is left.
+fn write_info_string(info: &[(&str, &Value)], out: &mut String) {
+    let mut first = true;
+    let mut start = 0;
+    while start < info.len() {
+        let key = info[start].0;
+        let end = start + info[start..].iter().take_while(|(k, _)| *k == key).count();
+        if let Some((_, value)) = info[start..end]
+            .iter()
+            .rev()
+            .find(|(_, value)| !matches!(value, Value::Bool(false)))
+        {
+            if !first {
+                out.push(';');
+            }
+            first = false;
+            out.push_str(key);
+            let at = out.len();
+            out.push('=');
+            value.format_into(out);
+            // An empty value (a flag) is the bare key.
+            if out.len() == at + 1 {
+                out.truncate(at);
+            }
+        }
+        start = end;
+    }
+    if first {
+        out.push('.');
     }
 }
 
