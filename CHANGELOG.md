@@ -14,11 +14,11 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
 ### Added
 
 - **CRAM reference, windowed and evicting**: `FastaReference` no longer keeps every sequence it
-  has read. A reader's regions come from windows of at least 1 Mi bases through the `.fai`, a
-  writer's whole sequences stay whole, and the least recently used are dropped past 256 Mi bases
-  (`with_budget`), never the last one. `ReferenceSource::region_bases` is the new hook, defaulting
-  to a slice of `sequence_bases`. Streaming 2M records of NA12878 chr20: peak RSS 170 MB to
-  107-113 MB, the same records and instructions.
+  has read. A reader moving forward reads aligned 1 Mi-base windows through the `.fai`, keeping
+  32 Mi bases of them; a reader stepping back (an unsorted file) and a writer get whole
+  sequences, of which the least recently used are dropped past 1 Gi bases (`with_budget`),
+  never the last one. `ReferenceSource::region_bases` is the new hook, defaulting to a slice of
+  `sequence_bases`.
 
 - **SortingCollection**: `htsjdk_bam::sorting_collection::SortingCollection` ports 5.0.0's
   `SortingCollection` for any record type through a `SortingCodec` (`BamRecordCodec` for BAM
@@ -106,7 +106,7 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
 
 - **igzip levels 1 and 2** (GKL's, and GATK's BGZF default at 2) hash with the CPU's CRC-32C
   instruction, load in bounds without a copy, keep their buffers between blocks and loop the hot
-  path in place: the same bytes for 13.0 G fewer of 17.4 G instructions on 316 MB of NA12878 chr20
+  path in place: the same bytes for 9.0 G fewer of 17.4 G instructions on 316 MB of NA12878 chr20
   BAM payload, one thread (0.80 s to 0.56-0.60 s user). The `table-crc32c` feature forces the
   software CRC to check a CPU without the instruction.
 

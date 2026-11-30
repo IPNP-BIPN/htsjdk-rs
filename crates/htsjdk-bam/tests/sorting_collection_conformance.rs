@@ -68,8 +68,8 @@ fn records_come_back_in_htsjdk_5_0_0_s_order() {
                     .unwrap()[2]
                     .parse::<usize>()
                     .unwrap();
-                // doneAdding spills the last batch only once something has spilled.
-                let spilled = sc.spills() + usize::from(sc.spills() > 0 && !keys.len().is_multiple_of(max));
+                // doneAdding spills the last batch, never empty after an add, once something has.
+                let spilled = sc.spills() + usize::from(sc.spills() > 0);
                 if runs < MAX_OPEN_RUNS {
                     assert_eq!(spilled, runs, "runs at max {max}");
                 }

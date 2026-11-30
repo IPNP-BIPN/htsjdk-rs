@@ -102,11 +102,12 @@ impl ReferenceSource for NoReference {
 /// `findBasesByName` answers nothing for one, so a FASTA without its index finds no sequence.
 ///
 /// htsjdk holds the last sequence it handed out and lets the garbage collector take the others,
-/// so what it keeps is not part of any answer. Here a reader's regions come from windows of at
-/// least [`FastaReference::WINDOW`] bases rather than whole sequences, a writer's whole sequences
-/// are kept whole, and the least recently used are dropped past a budget of bases, never the
-/// last one used. Either way the bases are the sequence's, uppercased, so the answers are the
-/// same.
+/// so what it keeps is not part of any answer. Here a reader moving forward through a sequence
+/// reads it in aligned windows of [`FastaReference::WINDOW`] bases, of which the least recently
+/// used are dropped past [`FastaReference::WINDOW_BUDGET`]; a reader that steps back within a
+/// sequence (an unsorted file) and a writer get the whole sequence, of which the least recently
+/// used are dropped past the budget, never the last one used. Either way the bases are the
+/// sequence's, uppercased, so the answers are the same.
 pub struct FastaReference {
     fasta: Option<htsjdk_bam::fasta_index::IndexedFasta<htsjdk_bam::fasta_index::PositionalFile>>,
     /// Most recently used last.
@@ -123,10 +124,12 @@ struct Cached {
 }
 
 impl FastaReference {
-    /// The fewest bases read for a region.
+    /// The bases of a window, which starts at a multiple of it.
     pub const WINDOW: usize = 1 << 20;
-    /// How many bases are kept, unless one sequence alone is more.
-    pub const DEFAULT_BUDGET: usize = 256 << 20;
+    /// How many bases of windows are kept.
+    pub const WINDOW_BUDGET: usize = 32 << 20;
+    /// How many bases of whole sequences are kept, unless the last one alone is more.
+    pub const DEFAULT_BUDGET: usize = 1 << 30;
 
     pub fn open(path: &std::path::Path) -> Self {
         Self {
@@ -136,7 +139,7 @@ impl FastaReference {
         }
     }
 
-    /// The same reference keeping at most `bases` bases besides the last ones used.
+    /// The same reference keeping at most `bases` bases of whole sequences besides the last.
     pub fn with_budget(mut self, bases: usize) -> Self {
         self.budget = bases;
         self
@@ -152,13 +155,31 @@ impl FastaReference {
         Some(bases)
     }
 
-    /// Keeps `entry` as the most recent, dropping the oldest past the budget.
+    /// Keeps `entry` as the most recent, dropping the oldest of its kind past that kind's budget.
     fn keep(&mut self, entry: Cached) -> Arc<Vec<u8>> {
         let bases = Arc::clone(&entry.bases);
+        let (whole, budget) = match entry.whole {
+            true => (true, self.budget),
+            false => (false, Self::WINDOW_BUDGET.min(self.budget)),
+        };
         self.cache.push(entry);
-        let mut held: usize = self.cache.iter().map(|c| c.bases.len()).sum();
-        while held > self.budget && self.cache.len() > 1 {
-            held -= self.cache.remove(0).bases.len();
+        let held = |cache: &[Cached]| -> usize {
+            cache
+                .iter()
+                .filter(|c| c.whole == whole)
+                .map(|c| c.bases.len())
+                .sum()
+        };
+        let mut over = held(&self.cache).saturating_sub(budget);
+        while over > 0 {
+            // The newest, just pushed, is never the oldest of its kind while another is held.
+            let Some(at) = self.cache[..self.cache.len() - 1]
+                .iter()
+                .position(|c| c.whole == whole)
+            else {
+                break;
+            };
+            over = over.saturating_sub(self.cache.remove(at).bases.len());
         }
         bases
     }
@@ -198,13 +219,23 @@ impl ReferenceSource for FastaReference {
             |c: &Cached| c.name == name && c.start <= from && end <= c.start + c.bases.len();
         let window = match self.cache.iter().position(covers) {
             Some(at) => self.touch(at),
+            None if self
+                .cache
+                .iter()
+                .any(|c| !c.whole && c.name == name && c.start > from) =>
+            {
+                // A step back: the file is not sorted, and windows would be read over and over.
+                self.sequence_bases(name)?;
+                self.cache.last().unwrap()
+            }
             None => {
-                let stop = size.min(from.saturating_add(length.max(Self::WINDOW)));
-                let bases = self.read(name, from as i64 + 1, stop as i64)?;
+                let first = from / Self::WINDOW * Self::WINDOW;
+                let stop = size.min(end.max(first + Self::WINDOW));
+                let bases = self.read(name, first as i64 + 1, stop as i64)?;
                 self.keep(Cached {
                     name: name.to_string(),
-                    start: from,
-                    whole: from == 0 && stop == size,
+                    start: first,
+                    whole: first == 0 && stop == size,
                     bases: Arc::new(bases),
                 });
                 self.cache.last().unwrap()
