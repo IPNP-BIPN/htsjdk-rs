@@ -412,11 +412,23 @@ pub(crate) fn prefix_hash(bytes: &[u8]) -> u64 {
     (hash ^ (hash >> 32)).wrapping_mul(K)
 }
 
-/// Where the first NUL is: std's word-at-a-time `memchr`, which `CStr` goes through.
+/// Where the first NUL is. A tag's string is a few bytes to a few dozen, where std's `memchr`
+/// spends more on aligning than on looking: this reads eight bytes at a time from the start.
+#[inline]
 fn nul_at(bytes: &[u8]) -> Option<usize> {
-    std::ffi::CStr::from_bytes_until_nul(bytes)
-        .ok()
-        .map(|s| s.count_bytes())
+    const LOW: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    let mut at = 0;
+    while let Some(word) = bytes.get(at..at + 8) {
+        let word = u64::from_le_bytes(word.try_into().expect("eight"));
+        // The lowest byte flagged is the first zero: a borrow only flags bytes above one.
+        let zeros = word.wrapping_sub(LOW) & !word & HIGH;
+        if zeros != 0 {
+            return Some(at + (zeros.trailing_zeros() / 8) as usize);
+        }
+        at += 8;
+    }
+    bytes[at..].iter().position(|&b| b == 0).map(|i| at + i)
 }
 
 impl Tags {
@@ -1766,6 +1778,31 @@ mod tests {
             assert_eq!(listed.with_str(tag, |s| s.map(str::to_string)), expected);
             // Neither left a list behind: the block still answers.
             assert_eq!(string(&lazy), expected);
+        }
+    }
+
+    #[test]
+    fn nul_at_finds_the_first_nul_as_a_byte_scan_does() {
+        let mut bytes = [0u8; 40];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        for _ in 0..20_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let len = (seed % 41) as usize;
+            for (i, byte) in bytes.iter_mut().enumerate() {
+                // Mostly non-zero, with 0x01 and 0x80 for the borrow cases, and a NUL now and then.
+                let pick = (seed >> (i % 60)) as u8;
+                *byte = match pick % 11 {
+                    0 => 0,
+                    1 => 1,
+                    2 => 0x80,
+                    3 => 0xFF,
+                    _ => pick | 1,
+                };
+            }
+            let slice = &bytes[..len];
+            assert_eq!(nul_at(slice), slice.iter().position(|&b| b == 0), "{slice:?}");
         }
     }
 
