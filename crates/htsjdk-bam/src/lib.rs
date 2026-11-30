@@ -32,6 +32,7 @@ pub mod filter;
 pub mod gather;
 pub mod header;
 pub mod index;
+pub mod indexed;
 pub mod interval;
 pub mod iso8601_date;
 pub mod iterator_filter;

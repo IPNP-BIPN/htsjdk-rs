@@ -274,7 +274,7 @@ impl From<std::io::Error> for BamStreamError {
 /// fail, where its do (suite `bam-empty-block`).
 #[derive(Debug)]
 pub struct BamStreamReader<R> {
-    input: R,
+    pub(crate) input: R,
     /// The record being read.
     buf: Vec<u8>,
     /// The record after the one handed out, once the first is read.
@@ -330,7 +330,7 @@ impl<R: std::io::BufRead> BamStreamReader<R> {
     }
 
     /// `BAMRecordCodec.decode`: `None` where the record's length cannot be read whole.
-    fn read_record(&mut self) -> Option<Result<BamRecord, BamStreamError>> {
+    pub(crate) fn read_record(&mut self) -> Option<Result<BamRecord, BamStreamError>> {
         self.buf.clear();
         match read_field(&mut self.input, &mut self.buf, 4) {
             Err(error) => return Some(Err(error.into())),

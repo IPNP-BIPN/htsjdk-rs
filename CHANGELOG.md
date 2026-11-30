@@ -13,6 +13,15 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
 
 ### Added
 
+- **Indexed BAM queries end to end**: `IndexedBamReader` answers `query` (overlapping or
+  contained, several intervals), `queryAlignmentStart` and `queryUnmapped` as `BAMFileReader` of
+  5.0.0 does. It seeks with `BgzfReader::seek_virtual` to each merged chunk and reads records
+  while the pointer is before the chunk's end, then applies 5.0.0's interval filters. Only the
+  chunks' blocks are read, serially or with blocks inflated ahead. Oracle-backed by `bam-query`
+  (42 queries over a BAM and BAI that 5.0.0 writes). On NA12878 chr20 (1000 queries of 10 kb) it
+  answers Java's 2785134 records at 2.6 s CPU against 3.7 s, 277 MB read against 348 MB, and
+  7 MB peak RSS against 1.4 GB (`bam-query-bench`, `tools/benchmark/BamQueryBench.java`).
+
 - **`BgzfReader::seek_virtual`, htsjdk 5.0.0's `BlockCompressedInputStream.seek`**, for any
   `Read + Seek`: a pointer into the held block moves within it, any other reads its block, and an
   offset at a block's end is accepted only before the end of the file or the terminator. Suite

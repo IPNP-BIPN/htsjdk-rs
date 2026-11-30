@@ -518,6 +518,28 @@
       ]
     },
     {
+      "id": "bam-query",
+      "title": "Indexed BAM queries end to end",
+      "status": "oracle-backed",
+      "harness": "tools/bam-conformance",
+      "why": "query, queryAlignmentStart and queryUnmapped over a BAM and BAI that 5.0.0 writes itself: the chunks of each interval merged, a seek to each chunk and records read while the pointer is before its end, then the interval filter, which counts placed unmapped reads as overlapping and refuses unoptimized intervals. The dump carries its files, so the port reads the same bytes whatever its own deflater writes.",
+      "compare": {
+        "mode": "keyed",
+        "skip_kinds": [
+          "bam",
+          "bai"
+        ],
+        "$why": "The bam and bai rows are the files the queries run on, and their bytes are the JVM's zlib, which may differ between this laptop and the container. The query rows do not depend on them, and the port is tested on the committed files."
+      },
+      "cases": [
+        {
+          "dump": "BamQueryDump",
+          "golden": "crates/htsjdk-bam/tests/data/bam_query.txt.gz",
+          "why": "From a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64, -Dsamjdk.use_libdeflate=false); CI re-derives it. The bam and bai rows hold the JDK zlib's bytes, the query rows do not depend on them."
+        }
+      ]
+    },
+    {
       "id": "sbi",
       "title": "SBIIndexWriter, whose two counters are different numbers",
       "status": "oracle-backed",
