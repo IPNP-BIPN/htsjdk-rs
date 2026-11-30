@@ -75,6 +75,23 @@ const MIN_REPEAT_LEN: usize = 4 * 1024;
 
 /// Compress `data` exactly as `IntelDeflater` does at Java level `level`, which is 1 or 2.
 pub fn deflate(data: &[u8], level: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    deflate_into(data, level, &mut Buffers::default(), &mut out);
+    out
+}
+
+/// A stream's allocations, kept between blocks so that a thread deflating block after block
+/// neither allocates nor faults in fresh pages. Each stream clears them first, so the bytes are a
+/// new stream's.
+#[derive(Default)]
+pub(crate) struct Buffers {
+    table: Option<Box<[u16; 1 << 16]>>,
+    mem: Vec<u8>,
+    icf: Vec<u32>,
+}
+
+/// [`deflate`] into `out`, replacing its contents, through `buffers`.
+pub(crate) fn deflate_into(data: &[u8], level: usize, buffers: &mut Buffers, out: &mut Vec<u8>) {
     assert!(
         level == 1 || level == 2,
         "igzip levels are 1 and 2, got {level}"
@@ -83,13 +100,25 @@ pub fn deflate(data: &[u8], level: usize) -> Vec<u8> {
         u32::try_from(data.len()).is_ok(),
         "ISA-L counts input in 32 bits"
     );
-    let mut stream = Stream::new(data, level);
+    let mut stream = Stream::new(data, level, buffers);
+    out.clear();
     if stream.run() {
-        stream.mem.truncate(stream.next_out);
-        stream.mem
+        out.extend_from_slice(&stream.mem[..stream.next_out]);
     } else {
-        stored_blocks(data)
+        out.extend_from_slice(&stored_blocks(data));
     }
+    *buffers = Buffers {
+        table: Some(stream.table),
+        mem: stream.mem,
+        icf: stream.icf,
+    };
+}
+
+/// `v` as `len` zeros, in its own allocation.
+fn zeroed<T: Copy + Default>(mut v: Vec<T>, len: usize) -> Vec<T> {
+    v.clear();
+    v.resize(len, T::default());
+    v
 }
 
 /// `isal_deflate_stateless`'s fallback when the compressed stream does not fit in the stored
@@ -191,8 +220,10 @@ struct Stream<'a> {
     block_end: u64,
     has_hist: bool,
     hash_mask: u64,
-    /// The hash table, plus one slot past the mask for the bucket GKL derives from a pointer.
-    table: Vec<u16>,
+    /// The hash table, plus one slot past the mask for the bucket GKL derives from a pointer, in
+    /// an allocation of every `u16` index so that no lookup is bounds-checked; only the slots up
+    /// to that one are cleared, and no others are read.
+    table: Box<[u16; 1 << 16]>,
 
     // The output side: `mem[..out_cap]` is the caller's buffer, then the header scratch buffer.
     mem: Vec<u8>,
@@ -216,27 +247,10 @@ struct Stream<'a> {
 
 /// `_mm_crc32_u32(0, data)`: CRC-32C of four bytes from zero, without the final inversion. This
 /// is the SSE4.2 instruction the kernels hash with, and the one thing decision 0033 says they
-/// cannot do without.
+/// cannot do without; the instruction where the CPU has one.
+#[inline]
 fn crc32c(data: u64) -> u64 {
-    static TABLES: std::sync::OnceLock<[[u32; 256]; 4]> = std::sync::OnceLock::new();
-    let t = TABLES.get_or_init(|| {
-        let mut t = [[0u32; 256]; 4];
-        for (i, slot) in t[0].iter_mut().enumerate() {
-            *slot = (0..8).fold(i as u32, |c, _| (c >> 1) ^ (0x82f6_3b78 * (c & 1)));
-        }
-        for k in 1..4 {
-            let (done, rest) = t.split_at_mut(k);
-            for (slot, &prev) in rest[0].iter_mut().zip(&done[k - 1]) {
-                *slot = (prev >> 8) ^ done[0][(prev & 0xff) as usize];
-            }
-        }
-        t
-    });
-    let w = data as u32;
-    (t[3][(w & 0xff) as usize]
-        ^ t[2][((w >> 8) & 0xff) as usize]
-        ^ t[1][((w >> 16) & 0xff) as usize]
-        ^ t[0][(w >> 24) as usize]) as u64
+    crate::deflate::crc32c_u32(data as u32) as u64
 }
 
 /// `get_dist_icf_code` on `d`, which is the distance minus one: the symbol in bits 10..19 and the
@@ -254,7 +268,7 @@ fn dist_icf_code(d: u64) -> u32 {
 }
 
 impl<'a> Stream<'a> {
-    fn new(data: &'a [u8], level: usize) -> Self {
+    fn new(data: &'a [u8], level: usize, buffers: &mut Buffers) -> Self {
         let n = data.len() as u64;
         let stored_len = if n == 0 { 5 } else { 5 * n.div_ceil(65535) + n };
         let mut hash_mask = if level == 2 { 32767 } else { 8191 };
@@ -272,8 +286,15 @@ impl<'a> Stream<'a> {
             block_end: 0,
             has_hist: false,
             hash_mask,
-            table: vec![0; hash_mask as usize + 2],
-            mem: vec![0; hdr_at + MAX_HDR_SIZE + 16],
+            table: {
+                let mut table = buffers
+                    .table
+                    .take()
+                    .unwrap_or_else(|| vec![0u16; 1 << 16].into_boxed_slice().try_into().unwrap());
+                table[..hash_mask as usize + 2].fill(0);
+                table
+            },
+            mem: zeroed(std::mem::take(&mut buffers.mem), hdr_at + MAX_HDR_SIZE + 16),
             hdr_at,
             next_out: 0,
             avail_out: stored_len,
@@ -286,7 +307,10 @@ impl<'a> Stream<'a> {
             },
             count: 0,
             has_eob_hdr: false,
-            icf: vec![0; ICF_BUF_BYTES as usize / 4 + 64],
+            icf: zeroed(
+                std::mem::take(&mut buffers.icf),
+                ICF_BUF_BYTES as usize / 4 + 64,
+            ),
             icf_next: 0,
             icf_avail_out: 0,
             ll_hist: [0; 513],
@@ -303,9 +327,15 @@ impl<'a> Stream<'a> {
 
     /// An unaligned little-endian load of `N` bytes. The kernels never read past the input in a
     /// stateless call; the zero padding only keeps a mistake here from being a panic.
+    #[inline]
     fn load<const N: usize>(&self, i: i64) -> u128 {
         debug_assert!(i >= 0);
         let i = i as usize;
+        if N == 16 {
+            if let Some(s) = self.data.get(i..i + 16) {
+                return u128::from_le_bytes(s.try_into().unwrap());
+            }
+        }
         let mut b = [0u8; 16];
         if let Some(s) = self.data.get(i..(i + N).min(self.data.len())) {
             b[..s.len()].copy_from_slice(s);
@@ -313,8 +343,12 @@ impl<'a> Stream<'a> {
         u128::from_le_bytes(b)
     }
 
+    #[inline]
     fn ld64(&self, i: i64) -> u64 {
-        self.load::<8>(i) as u64
+        match self.data.get(i as usize..i as usize + 8) {
+            Some(s) => u64::from_le_bytes(s.try_into().unwrap()),
+            None => self.load::<8>(i) as u64,
+        }
     }
 
     /// How many bytes from `start` match the bytes `dist` back, up to `max`, knowing the first
@@ -339,7 +373,7 @@ impl<'a> Stream<'a> {
     }
 
     fn set(&mut self, bucket: u64, pos: i64) {
-        self.table[bucket as usize] = pos as u16;
+        self.table[bucket as u16 as usize] = pos as u16;
     }
 
     fn emit(&mut self, mo: &mut u64, token: u32) {
@@ -539,14 +573,15 @@ impl<'a> Stream<'a> {
                         L::OutputEnd
                     } else {
                         let p = f_i;
-                        d1 = ((p - 1) as u16).wrapping_sub(self.table[hash as usize]) as u64
+                        d1 = ((p - 1) as u16).wrapping_sub(self.table[hash as u16 as usize]) as u64
                             & DIST_MASK;
                         self.set(hash, p);
                         f_i = p + 1;
                         let tmp2 = curr_data;
                         curr_data >>= 16;
                         hash = crc32c(curr_data) & mask;
-                        d2 = (p as u16).wrapping_sub(self.table[hash2 as usize]) as u64 & DIST_MASK;
+                        d2 = (p as u16).wrapping_sub(self.table[hash2 as u16 as usize]) as u64
+                            & DIST_MASK;
                         self.set(hash2, p + 1);
                         hash2 = crc32c(tmp2 >> 24) & mask;
                         let first = xdata as u64;
@@ -857,7 +892,7 @@ impl<'a> Stream<'a> {
                         break;
                     }
                     let h = crc32c(self.ld64(f_i)) & mask;
-                    let seen = self.table[h as usize] as i64;
+                    let seen = self.table[h as u16 as usize] as i64;
                     self.set(h, f_i);
                     let dist = ((f_i - seen) as u32 & 0xffff) as u64;
                     if dist.wrapping_sub(1) as u32 >= DIST_MASK as u32 {

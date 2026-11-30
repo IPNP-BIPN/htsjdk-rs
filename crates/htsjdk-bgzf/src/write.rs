@@ -142,7 +142,7 @@ fn deflate_payload(
     compressed.clear();
     compressed.reserve(COMPRESSED_BUFFER_SIZE);
     let fits = match deflater {
-        Deflater::Jdk if level == 0 => {
+        Deflater::Jdk | Deflater::Gkl if level == 0 => {
             compressed.extend_from_slice(&gkl_deflate::stored(input));
             true
         }
@@ -161,16 +161,12 @@ fn deflate_payload(
             compressed.len() < COMPRESSED_BUFFER_SIZE
         }
         Deflater::Gkl => {
-            if level >= 3 {
-                states
-                    .gkl
-                    .get_or_insert_with(|| {
-                        ReusableDeflater::new(level as usize, Flavour::Gkl { sse42: true })
-                    })
-                    .deflate_into(input, compressed);
-            } else {
-                *compressed = gkl_deflate::deflate_gkl(input, level as usize);
-            }
+            states
+                .gkl
+                .get_or_insert_with(|| {
+                    ReusableDeflater::new(level as usize, Flavour::Gkl { sse42: true })
+                })
+                .deflate_into(input, compressed);
             // htsjdk asks the deflater whether it finished, having given it an output array of
             // exactly `COMPRESSED_BUFFER_SIZE` bytes. A deflater handed a vector never runs
             // out, so the same question is asked of the length: output that would have filled
