@@ -203,12 +203,12 @@ enum Hash {
 #[inline]
 pub(crate) fn crc32c_u32(val: u32) -> u32 {
     // The instruction where the CPU has it: Arm's `crc32cw` is the same CRC as SSE4.2's.
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", not(feature = "table-crc32c")))]
     if std::arch::is_aarch64_feature_detected!("crc") {
         // SAFETY: the CPU was just found to have the instruction.
         return unsafe { crc32c_u32_arm(val) };
     }
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(feature = "table-crc32c")))]
     if std::arch::is_x86_feature_detected!("sse4.2") {
         // SAFETY: the CPU was just found to have the instruction.
         return unsafe { crc32c_u32_x86(val) };
