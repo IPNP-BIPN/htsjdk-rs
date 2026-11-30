@@ -518,6 +518,7 @@ pub struct VcfStreamReader<R> {
     header_version: Option<VcfVersion>,
     line_number: usize,
     parsing: GenotypeParsing,
+    lossy: bool,
 }
 
 impl<R: std::io::BufRead> VcfStreamReader<R> {
@@ -538,7 +539,36 @@ impl<R: std::io::BufRead> VcfStreamReader<R> {
             header_version: established.header_version,
             line_number: established.line_number,
             parsing,
+            lossy: false,
         })
+    }
+
+    /// The records of a file whose header was read elsewhere: `file` is what [`read_vcf`] made of
+    /// the header's `header_lines` lines (every `##` line and `#CHROM`), and `input` is at the
+    /// first line after them. Its records are counted from there, as [`Self::new`] counts them.
+    pub fn with_header(
+        input: R,
+        file: &VcfFile,
+        header_lines: usize,
+        parsing: GenotypeParsing,
+    ) -> Self {
+        VcfStreamReader {
+            input,
+            header: file.header.clone(),
+            codec_version: file.codec_version,
+            header_version: file.header_version,
+            line_number: header_lines,
+            parsing,
+            lossy: false,
+        }
+    }
+
+    /// Reads the record lines as `String::from_utf8_lossy` does, for a plain text file read the
+    /// way a reader of its decoded characters would, where the default refuses a line that is
+    /// not UTF-8 ("stream did not contain valid UTF-8").
+    pub fn lossy(mut self) -> Self {
+        self.lossy = true;
+        self
     }
 
     pub fn header(&self) -> &VcfHeader {
@@ -571,6 +601,7 @@ impl<R: std::io::BufRead> VcfStreamReader<R> {
                 self.parsing,
             ),
             line: String::new(),
+            bytes: self.lossy.then(Vec::new),
             done: false,
             skip: None,
         }
@@ -844,6 +875,8 @@ pub struct VcfRecords<'a, R> {
     input: &'a mut R,
     body: BodyDecoder<'a>,
     line: String,
+    /// The raw line of a lossy read.
+    bytes: Option<Vec<u8>>,
     done: bool,
     skip: Option<Skip<'a>>,
 }
@@ -874,6 +907,18 @@ impl<R: std::io::BufRead> Iterator for VcfRecords<'_, R> {
     }
 }
 
+/// `read_line`, with what is not UTF-8 replaced as `String::from_utf8_lossy` replaces it.
+fn read_line_lossy(
+    input: &mut impl std::io::BufRead,
+    bytes: &mut Vec<u8>,
+    line: &mut String,
+) -> std::io::Result<usize> {
+    bytes.clear();
+    let read = input.read_until(b'\n', bytes)?;
+    line.push_str(&String::from_utf8_lossy(bytes));
+    Ok(read)
+}
+
 /// The read buffer's line, handed over rather than copied; the buffer starts again at about its
 /// size, so a site record keeps little more than its line.
 fn take_line(buffer: &mut String, len: usize) -> String {
@@ -892,7 +937,11 @@ impl<R: std::io::BufRead> VcfRecords<'_, R> {
     fn next_site(&mut self, sites: bool) -> Option<Result<Next, StreamError>> {
         while !self.done {
             self.line.clear();
-            match self.input.read_line(&mut self.line) {
+            let read = match &mut self.bytes {
+                None => self.input.read_line(&mut self.line),
+                Some(bytes) => read_line_lossy(&mut *self.input, bytes, &mut self.line),
+            };
+            match read {
                 Ok(0) => self.done = true,
                 Ok(_) => {
                     // `str::lines`: a `\n` or a `\r\n` ends a line; a lone `\r` at the end stays.

@@ -908,3 +908,56 @@ fn a_skipped_line_still_counts() {
     assert_eq!(kept[0].as_ref().unwrap(), &100);
     assert_eq!(message(&kept[1]), message(&all[3]));
 }
+
+/// A header read elsewhere then [`VcfStreamReader::with_header`] over the rest reads what
+/// [`VcfStreamReader::new`] reads, refusals and their line numbers included.
+#[test]
+fn a_header_read_elsewhere_counts_as_the_whole_read() {
+    use htsjdk_vcf::reader::{read_vcf_with, GenotypeParsing, VcfStreamReader};
+    let mut compared = 0;
+    for (label, text) in read_cases() {
+        let Some(columns) = text.find("#CHROM") else {
+            continue;
+        };
+        let end = text[columns..]
+            .find('\n')
+            .map_or(text.len(), |at| columns + at + 1);
+        let header_lines = text[..end].lines().count();
+        for parsing in [GenotypeParsing::Eager, GenotypeParsing::Deferred] {
+            let Ok(mut whole) = VcfStreamReader::new(text.as_bytes(), parsing) else {
+                continue;
+            };
+            let file = read_vcf_with(&text[..end], parsing).unwrap();
+            let mut rest =
+                VcfStreamReader::with_header(&text.as_bytes()[end..], &file, header_lines, parsing);
+            let expected: Vec<String> = whole.records().map(|r| format!("{r:?}")).collect();
+            let got: Vec<String> = rest.records().map(|r| format!("{r:?}")).collect();
+            assert_eq!(got, expected, "{label}");
+            compared += 1;
+        }
+    }
+    assert!(compared > 10, "{compared}");
+}
+
+/// A lossy read gives the records of the text `String::from_utf8_lossy` makes of the file; the
+/// default refuses the line.
+#[test]
+fn a_lossy_read_replaces_what_is_not_utf8() {
+    use htsjdk_vcf::reader::{read_vcf_with, GenotypeParsing, StreamError, VcfStreamReader};
+    let mut bytes = sites("VCFv4.2", "chr1\t100\t.\tA\tT\t50\tPASS\tNOTE=a").into_bytes();
+    bytes.extend_from_slice(b"\xff\xfeb\nchr1\t200\t.\tC\tG\t50\tPASS\tNOTE=\xe2\x82\n");
+    let parsing = GenotypeParsing::Eager;
+    let expected = read_vcf_with(&String::from_utf8_lossy(&bytes), parsing).unwrap();
+    let mut lossy = VcfStreamReader::new(&bytes[..], parsing).unwrap().lossy();
+    let got: Vec<_> = lossy.records().map(Result::unwrap).collect();
+    assert_eq!(got, expected.records);
+    assert!(got[0]
+        .attributes
+        .iter()
+        .any(|(_, v)| format!("{v:?}").contains('\u{fffd}')));
+    let mut strict = VcfStreamReader::new(&bytes[..], parsing).unwrap();
+    assert!(matches!(
+        strict.records().next(),
+        Some(Err(StreamError::Io(_)))
+    ));
+}
