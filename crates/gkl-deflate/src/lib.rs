@@ -204,12 +204,7 @@ mod reuse_tests {
             Flavour::Gkl { sse42: true },
             Flavour::Gkl { sse42: false },
         ] {
-            let levels = if flavour == Flavour::Jdk {
-                1..=9
-            } else {
-                1..=9
-            };
-            for level in levels {
+            for level in 1..=9 {
                 let mut reused = ReusableDeflater::new(level, flavour);
                 let mut out = Vec::new();
                 for input in inputs {
