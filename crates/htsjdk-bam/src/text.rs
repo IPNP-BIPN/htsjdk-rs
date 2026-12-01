@@ -38,17 +38,29 @@ const FIELD_SEPARATOR: char = '\t';
 
 /// `SAMUtils.phredToFastq`: Phred plus 33.
 pub fn phred_to_fastq(quals: &[u8]) -> String {
-    quals.iter().map(|&q| (q + 33) as char).collect()
+    let mut out = String::with_capacity(quals.len());
+    push_fastq_qualities(&mut out, quals);
+    out
 }
 
-/// Each byte as the `char` of that code point, as Java's `(char) b` widening does; an ASCII run, which
-/// is every real read, is copied whole.
-fn push_latin1(out: &mut String, bytes: &[u8]) {
+/// Each byte of `bytes` as the char of that code, one string copy when they are ASCII.
+fn push_chars(out: &mut String, bytes: &[u8]) {
     if bytes.is_ascii() {
-        // SAFETY: ASCII bytes are their own UTF-8.
-        unsafe { out.as_mut_vec() }.extend_from_slice(bytes);
+        // SAFETY: ASCII is UTF-8.
+        out.push_str(unsafe { std::str::from_utf8_unchecked(bytes) });
     } else {
         out.extend(bytes.iter().map(|&b| b as char));
+    }
+}
+
+/// [`phred_to_fastq`] onto the end of `out`, with no string of its own when every quality is
+/// printable.
+fn push_fastq_qualities(out: &mut String, quals: &[u8]) {
+    if quals.iter().all(|&q| q < 95) {
+        // SAFETY: every byte pushed is below 128, so ASCII, so UTF-8.
+        unsafe { out.as_mut_vec() }.extend(quals.iter().map(|&q| q + 33));
+    } else {
+        out.extend(quals.iter().map(|&q| (q + 33) as char));
     }
 }
 
@@ -71,6 +83,37 @@ fn push_tag(out: &mut String, tag: Tag, value: &TagValue) -> Option<()> {
         _ => out.push_str(&encode_tag(tag, value)?),
     }
     Some(())
+}
+
+/// [`push_tag`] of the value `bytes` hold, as [`crate::tag::Tags::in_block_order`] gives them.
+fn push_block_tag(out: &mut String, tag: Tag, ty: u8, bytes: &[u8]) -> Option<()> {
+    let [first, second] = tag.name();
+    let int = |width: usize| {
+        let mut word = [0u8; 4];
+        word[..width].copy_from_slice(&bytes[..width]);
+        u32::from_le_bytes(word)
+    };
+    let value = match ty {
+        b'Z' => {
+            out.push(first as char);
+            out.push(second as char);
+            out.push_str(":Z:");
+            // One char per byte, as `bytesToString` reads it.
+            match std::str::from_utf8(bytes) {
+                Ok(text) if bytes.is_ascii() => out.push_str(text),
+                _ => out.extend(bytes.iter().map(|b| *b as char)),
+            }
+            return Some(());
+        }
+        b'c' => i64::from(int(1) as u8 as i8),
+        b'C' => i64::from(int(1)),
+        b's' => i64::from(int(2) as u16 as i16),
+        b'S' => i64::from(int(2)),
+        b'i' => i64::from(int(4) as i32),
+        b'I' => i64::from(int(4)),
+        _ => return push_tag(out, tag, &crate::tag::value_of(ty, bytes)?),
+    };
+    push_tag(out, tag, &TagValue::Int(value))
 }
 
 /// `TextTagCodec.encode`, the text form of one tag.
@@ -187,7 +230,8 @@ pub fn write_alignment(
     reference_name: &str,
     mate_reference_name: &str,
 ) -> Option<String> {
-    let mut out = String::new();
+    // Bases, qualities, the name and room for the rest, so the line is seldom grown.
+    let mut out = String::with_capacity(2 * rec.read_bases.len() + rec.read_name.len() + 192);
     write_alignment_into(rec, reference_name, mate_reference_name, &mut out)?;
     Some(out)
 }
@@ -236,24 +280,28 @@ pub fn write_alignment_into(
     if rec.read_bases.is_empty() {
         out.push_str(NULL_SEQUENCE_STRING);
     } else {
-        push_latin1(out, &rec.read_bases);
+        push_chars(out, &rec.read_bases);
     }
     out.push(FIELD_SEPARATOR);
     if rec.base_qualities.is_empty() {
         out.push_str(NULL_QUALS_STRING);
     } else {
-        // `phred_to_fastq`, without its string. Below 95 every character is ASCII, so the bytes
-        // go in whole rather than one encoded `char` at a time.
-        if rec.base_qualities.iter().all(|&q| q < 95) {
-            // SAFETY: every byte pushed is below 128, so the string stays UTF-8.
-            unsafe { out.as_mut_vec() }.extend(rec.base_qualities.iter().map(|&q| q + 33));
-        } else {
-            out.extend(rec.base_qualities.iter().map(|&q| (q + 33) as char));
-        }
+        push_fastq_qualities(out, &rec.base_qualities);
     }
-    for (tag, value) in rec.tags.decoded().iter() {
-        out.push(FIELD_SEPARATOR);
-        push_tag(out, *tag, value)?;
+    // Straight from the block where it can say the list's order: the list is a String per Z tag.
+    match rec.tags.in_block_order() {
+        Some(tags) => {
+            for (tag, ty, bytes) in tags {
+                out.push(FIELD_SEPARATOR);
+                push_block_tag(out, tag, ty, bytes)?;
+            }
+        }
+        None => {
+            for (tag, value) in rec.tags.decoded().iter() {
+                out.push(FIELD_SEPARATOR);
+                push_tag(out, *tag, value)?;
+            }
+        }
     }
     Some(())
 }
@@ -294,6 +342,47 @@ mod tests {
 
     fn t(name: &str) -> Tag {
         Tag::new(name.as_bytes().try_into().unwrap())
+    }
+
+    /// Tags written from the block read are the tags written from its list, for every type, and
+    /// a block whose order only the list knows is written from the list.
+    #[test]
+    fn tags_from_the_block_are_tags_from_the_list() {
+        let mut sorted = Vec::new();
+        let push = |block: &mut Vec<u8>, name: &[u8; 2], ty: u8, value: &[u8]| {
+            block.extend_from_slice(name);
+            block.push(ty);
+            block.extend_from_slice(value);
+        };
+        push(&mut sorted, b"XA", b'A', b"q");
+        push(&mut sorted, b"XB", b'B', &[b'c', 2, 0, 0, 0, 0xFF, 7]);
+        push(&mut sorted, b"MC", b'Z', b"150M\0");
+        push(&mut sorted, b"XD", b'Z', b"caf\xe9\0");
+        push(&mut sorted, b"XF", b'f', &1.5f32.to_le_bytes());
+        push(
+            &mut sorted,
+            b"XG",
+            b'B',
+            &[b'f', 1, 0, 0, 0, 0, 0, 0xC0, 0x3F],
+        );
+        push(&mut sorted, b"NM", b'i', &6i32.to_le_bytes());
+        push(&mut sorted, b"XN", b'c', &[0xFE]);
+        push(&mut sorted, b"AS", b's', &(-300i16).to_le_bytes());
+        push(&mut sorted, b"XS", b'I', &u32::MAX.to_le_bytes());
+        let mut unsorted = sorted.clone();
+        push(&mut unsorted, b"MC", b'Z', b"1M\0");
+        for block in [&sorted, &unsorted] {
+            let mut lazy = rec();
+            lazy.tags = crate::tag::Tags::read_lazily(block, b"prefix").unwrap();
+            assert_eq!(lazy.tags.in_block_order().is_some(), block == &sorted);
+            let mut listed = rec();
+            listed.tags = crate::tag::Tags::read(block).unwrap();
+            assert!(listed.tags.in_block_order().is_none());
+            assert_eq!(
+                write_alignment(&lazy, "chr1", "chr1"),
+                write_alignment(&listed, "chr1", "chr1")
+            );
+        }
     }
 
     #[test]

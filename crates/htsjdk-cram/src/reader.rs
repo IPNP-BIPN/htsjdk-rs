@@ -524,6 +524,10 @@ impl<'a> CramReader<'a> {
                 // Read whole, a streamed container can still pass where its structure alone
                 // failed on what had been read of it then; it is then taken as the loop takes it.
                 let container = self.refusal(error)?;
+                if container.header.is_eof() && container.slices.is_empty() {
+                    self.finished = true;
+                    return Ok(None);
+                }
                 if container.slices.is_empty() {
                     return self.next_container(reference);
                 }
@@ -614,6 +618,8 @@ impl<'a> CramReader<'a> {
                     }
                 }
             };
+            // htsjdk 5.0.0 stops at the first EOF container, whatever follows it (6.0.0's #1876
+            // reads past); the containers read ahead of it are still handed over first.
             if container.header.is_eof() && container.slices.is_empty() {
                 self.finished = true;
                 return;
