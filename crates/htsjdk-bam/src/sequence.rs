@@ -27,7 +27,7 @@ const T_MASK: u8 = 8;
 const BASES_ARRAY_LENGTH: usize = 127;
 
 /// The static `bases` table, built exactly as htsjdk's static block builds it.
-fn bases_table() -> [u8; BASES_ARRAY_LENGTH] {
+const fn bases_table() -> [u8; BASES_ARRAY_LENGTH] {
     let mut t = [0u8; BASES_ARRAY_LENGTH];
     t[b'A' as usize] = A_MASK;
     t[b'C' as usize] = C_MASK;
@@ -56,13 +56,15 @@ fn bases_table() -> [u8; BASES_ARRAY_LENGTH] {
     t
 }
 
-static BASES: std::sync::LazyLock<[u8; BASES_ARRAY_LENGTH]> = std::sync::LazyLock::new(bases_table);
+// Built at compile time: a lazy table is a check of its initialisation on every comparison.
+static BASES: [u8; BASES_ARRAY_LENGTH] = bases_table();
 
 /// `SequenceUtil.basesEqual(lhs, rhs)`.
 ///
 /// The bounds check is htsjdk's: a byte outside the table's range is **unequal to everything**,
 /// including to another out-of-range byte. That is the one case where two unknown bytes do not
 /// compare equal, and it turns on the table's length rather than on anything about bases.
+#[inline]
 pub fn bases_equal(lhs: u8, rhs: u8) -> bool {
     if lhs as usize >= BASES_ARRAY_LENGTH || rhs as usize >= BASES_ARRAY_LENGTH {
         return false;
@@ -474,7 +476,7 @@ pub fn count_deleted_bases(cigar: &crate::cigar::Cigar) -> i32 {
 /// including `N`, the IUPAC ambiguity codes, and any non-base byte. Case is preserved (a lowercase
 /// base complements to a lowercase base), which matters because htsjdk does not uppercase read
 /// bases and a reverse-complemented soft-masked base must stay soft-masked.
-pub fn complement(b: u8) -> u8 {
+pub const fn complement(b: u8) -> u8 {
     match b {
         b'a' => b't',
         b'c' => b'g',
@@ -510,19 +512,23 @@ pub fn reverse(array: &mut [u8], offset: usize, len: usize) {
 /// On an odd-length window the middle byte is complemented in place, which a reverse-then-complement
 /// written as two passes would also do but which is easy to drop when fusing them into one pass.
 pub fn reverse_complement_range(bases: &mut [u8], offset: usize, len: usize) {
+    // [`complement`] of every byte, looked up rather than matched so the loop vectorises.
+    const COMPLEMENT: [u8; 256] = {
+        let mut table = [0u8; 256];
+        let mut b = 0;
+        while b < 256 {
+            table[b] = complement(b as u8);
+            b += 1;
+        }
+        table
+    };
     if len == 0 {
         return;
     }
-    let (mut i, mut j) = (offset, offset + len - 1);
-    while i < j {
-        let tmp = complement(bases[i]);
-        bases[i] = complement(bases[j]);
-        bases[j] = tmp;
-        i += 1;
-        j -= 1;
-    }
-    if len % 2 == 1 {
-        bases[i] = complement(bases[i]);
+    let window = &mut bases[offset..offset + len];
+    window.reverse();
+    for b in window {
+        *b = COMPLEMENT[*b as usize];
     }
 }
 
