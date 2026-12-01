@@ -13,6 +13,46 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
 
 ### Added
 
+- **VCF site records never decoded**: a `SiteRecord` whose eight site columns pass the raw
+  grammar picard-rs's raw-sites reader used (plain POS, `ACGTN` REF, distinct ALTs, a sorted
+  FILTER, canonical INFO with an integer END; QUAL in any number form, formatted at the write as
+  decode then encode would) holds only its line and column ends: `contig`, `start`, `stop` and
+  `info_value` read the text, `set_filters` and `put_info` are stored, `variant()` decodes on
+  demand, `id` and `allele_texts` read ID, REF and ALT, and `encode_site_into` copies CHROM
+  through ALT and the genotype block. The read
+  buffer is handed to the record, INFO is checked in one byte pass that also looks each key up
+  once, so an encoder whose header holds the reader's INFO ids skips its own check. Every record
+  of both scale files takes this path; output is the same bytes as before and the same text as
+  htsjdk's. Reading, setting FILTER to PASS and writing at level 2 (igzip, one thread, system
+  malloc), against the entry below: the cohort from 40.5 G instructions and 2.6 s CPU to
+  33.2 G and 2.2 s, gnomAD chr20 sites from 46.4 G and 2.7 s to 27.6 G and 1.7 s, 8-11 MB peak
+  RSS either way; htsjdk takes 114 G and 8.0 s, and 167 G and 9.8 s, at 1.34-1.35 GB. A reader
+  opened `for_encoding()` looks every INFO key up at the read (1.1-1.3 G), so the encoder skips
+  its own walk (2.3-2.5 G); one that only reads does not, and reads `site_records` in 11.0 G and
+  0.72 s, and 14.9 G and 0.90 s, from 15.9 G and 0.97 s, and 29.0 G and 1.61 s.
+  `VcfStreamReader::with_header` reads the records after a header read elsewhere, and `lossy()`
+  reads lines as `String::from_utf8_lossy` does, for gatk-rs's plain-file reader.
+
+- **VCF records with INFO left as text**: `VcfStreamReader::site_records` yields `SiteRecord`s,
+  decoded as `records()` decodes them but with INFO kept as its text when re-encoding would give
+  that text back (keys strictly ascending, no field the decoder rewrites), so nothing is built
+  for it; `SiteRecord::info_value` reads one key, `into_variant` decodes the rest, and
+  `VcfEncoder::encode_site_into` writes the text, merging in by key whatever was put since the
+  read. `VcfRecords::skipping` passes lines over undecoded but counted, as gatk-rs's
+  `Records::skipping` did. The INFO texts the decoder rewrites (`KEY=`, a Flag's `KEY=0`, a
+  bare non-Flag, duplicates, `%` under 4.3) take the old path; every record of both scale
+  files took the text path. Reading, setting FILTER to PASS and writing at level 2 (igzip, one
+  thread, system malloc): the 32-sample cohort (517 k records) from 58.1 G instructions and
+  4.0-4.3 s CPU to 40.5 G and 2.8-3.1 s, gnomAD chr20 sites (5.6 M) from 83.4-84.2 G and
+  4.8-5.5 s to 46.5 G and 2.9-3.6 s, 8-10 MB peak RSS either way (CPU taken at load average
+  30-50). htsjdk's `VCFFileReader` into `VariantContextWriter` takes 112-115 G and 8.5-9.0 s,
+  and 168-169 G and 10.8 s, at 1.34-1.37 GB; through libdeflate the bytes are its bytes. The
+  eager path gains from the same work: no allocation for the
+  column split, an upper-case REF or an allele's display, a QUAL formatted from `qual * 100`
+  away from a tie (checked against the exact `%.2f` on 3 M values), integers without `fmt`, no
+  key set for a record without genotypes, and no deferred-genotype source for a sites-only
+  file: 58.1 G to 55.7 G and 84 G to 64 G.
+
 - **BAM records decoded into a record the caller keeps**: `BamStreamReader::read_into` hands out
   the next record as the iterator does, look-ahead and failure placement included (suite
   `bam-empty-block` runs both), decoding over the allocations of the record it is given through
