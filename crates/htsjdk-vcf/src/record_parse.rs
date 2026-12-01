@@ -36,7 +36,8 @@
 //! changes the record.
 
 use crate::allele::Allele;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::header::{HeaderLine, LineType, VcfHeader};
 use crate::header_parse::VcfVersion;
@@ -95,9 +96,10 @@ pub struct DecodedRecord {
     /// `parts[8]` as the splitter produced it: every genotype column joined back with tabs. Left
     /// undecoded on purpose, since `LazyGenotypesContext` is its own slice.
     pub genotype_block: Option<String>,
-    /// The INFO column as written, when [`decode_line_raw_info`] found it in the one form that
-    /// decoding and re-encoding reproduces byte for byte; `variant.attributes` is then empty.
-    pub raw_info: Option<String>,
+    /// Whether [`decode_line_raw_info`] found INFO in the one form that decoding and re-encoding
+    /// reproduces byte for byte, and so left it as the line's text: `variant.attributes` is then
+    /// empty.
+    pub info_kept: bool,
 }
 
 /// `ParsingUtils.split(aString, tokens, delim, condenseTrailingTokens)`.
@@ -158,12 +160,7 @@ pub fn split_into<'t>(
     );
     let bytes = text.as_bytes();
     let needle = delimiter as u8;
-    let index_of = |from: usize| -> Option<usize> {
-        bytes[from..]
-            .iter()
-            .position(|&b| b == needle)
-            .map(|p| p + from)
-    };
+    let index_of = |from: usize| find_byte(bytes, from, needle);
 
     let mut count = 0usize;
     let mut start = 0usize;
@@ -212,6 +209,30 @@ pub fn split_into<'t>(
     count
 }
 
+/// The first `needle` in `bytes` at or after `from`, eight bytes at a time: the columns of a line
+/// are short, too short for `memchr` to pay for its setup, and too many for a byte loop.
+pub(crate) fn find_byte(bytes: &[u8], from: usize, needle: u8) -> Option<usize> {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGHS: u64 = 0x8080_8080_8080_8080;
+    let splat = ONES * u64::from(needle);
+    let mut at = from;
+    while let Some(chunk) = bytes.get(at..at + 8) {
+        let word = u64::from_le_bytes(chunk.try_into().expect("eight bytes")) ^ splat;
+        // The lowest zero byte sets the lowest high bit; a borrow can set higher ones spuriously,
+        // never a lower one.
+        let zero = word.wrapping_sub(ONES) & !word & HIGHS;
+        if zero != 0 {
+            return Some(at + (zero.trailing_zeros() / 8) as usize);
+        }
+        at += 8;
+    }
+    bytes
+        .get(at..)?
+        .iter()
+        .position(|&b| b == needle)
+        .map(|p| p + at)
+}
+
 /// `VCFHeader.getColumnCount`.
 pub fn column_count(header: &VcfHeader) -> usize {
     NUM_STANDARD_FIELDS
@@ -239,15 +260,59 @@ pub fn decode_line(
     decode_line_with(line, header, &InfoTypes::new(header), line_number, version)
 }
 
+/// The header's IDs, looked up for every INFO and FORMAT key of every record (and INFO types per read): a few dozen short
+/// ASCII keys, where SipHash's rounds were a fifth of encoding. FxHash's word step instead.
+/// shortcut: not collision-resistant; a header crafted to collide only slows its own encoding.
+pub(crate) type IdSet = HashSet<String, BuildHasherDefault<IdHasher>>;
+
+#[derive(Default)]
+pub(crate) struct IdHasher(u64);
+
+impl IdHasher {
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+impl Hasher for IdHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        let (words, rest) = bytes.as_chunks::<8>();
+        for word in words {
+            self.add(u64::from_le_bytes(*word));
+        }
+        if !rest.is_empty() {
+            // Byte by byte: a copy of a length known only here is a call to memmove.
+            let word = rest
+                .iter()
+                .rev()
+                .fold(0u64, |word, &byte| word << 8 | byte as u64);
+            self.add(word);
+        }
+    }
+
+    fn write_u8(&mut self, byte: u8) {
+        self.add(byte as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        // The table picks buckets from the low bits, which the multiply leaves weakest.
+        self.0.rotate_left(26)
+    }
+}
+
 /// The declared type of every INFO id in a header, built once per file rather than looked up by
 /// scanning every header line for every INFO key of every record. It owns its ids, so a caller
 /// can keep it beside the header it was built from; it is that header's only.
 #[derive(Debug, Clone)]
-pub struct InfoTypes(HashMap<String, LineType>);
+pub struct InfoTypes {
+    types: HashMap<String, LineType, BuildHasherDefault<IdHasher>>,
+    /// Which build this is, never reused: an encoder remembers the one it found its INFO ids in.
+    id: u64,
+}
 
 impl InfoTypes {
     pub fn new(header: &VcfHeader) -> Self {
-        let mut types = HashMap::new();
+        let mut types = HashMap::default();
         for line in &header.lines {
             if let HeaderLine::Compound {
                 key, id, line_type, ..
@@ -259,11 +324,25 @@ impl InfoTypes {
                 }
             }
         }
-        Self(types)
+        Self::from_types(types)
+    }
+
+    fn from_types(types: HashMap<String, LineType, BuildHasherDefault<IdHasher>>) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self { types, id }
     }
 
     fn get(&self, key: &str) -> Option<LineType> {
-        self.0.get(key).copied()
+        self.types.get(key).copied()
+    }
+
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub(crate) fn ids(&self) -> impl Iterator<Item = &str> {
+        self.types.keys().map(String::as_str)
     }
 }
 
@@ -377,10 +456,9 @@ fn parse_vcf_line(
     let log10_p_error = parse_qual(parts[5])?;
     let filters = parse_filters(parts[6], line_number)?;
     let canonical = keep_raw_info
-        .then(|| canonical_info(parts[7], info_types, version))
+        .then(|| canonical_info(parts[7], info_types, version, false))
         .flatten();
-    let raw_info = canonical.map(|_| parts[7].to_string());
-    let attributes = match raw_info {
+    let attributes = match canonical {
         Some(_) => Vec::new(),
         None => parse_info(parts[7], info_types, line_number, version)?,
     };
@@ -388,7 +466,7 @@ fn parse_vcf_line(
     // `END` wins over the reference allele's length, and nothing checks that the result is sane.
     // A canonical text's value is the text the attribute would format to.
     let end = match canonical {
-        Some(end) => end.map(std::borrow::Cow::Borrowed),
+        Some(canonical) => canonical.end.map(std::borrow::Cow::Borrowed),
         None => attributes
             .iter()
             .find(|(key, _)| key == "END")
@@ -438,7 +516,7 @@ fn parse_vcf_line(
         genotype_block: parts
             .get(NUM_STANDARD_FIELDS)
             .map(|block| block.to_string()),
-        raw_info,
+        info_kept: canonical.is_some(),
     })
 }
 
@@ -449,50 +527,257 @@ fn parse_vcf_line(
 /// Flag (`KEY=.`), or a `%` under 4.3 (unescaped). `.` and the texts [`parse_info`] refuses are
 /// left to it.
 pub fn raw_info_is_canonical(text: &str, info_types: &InfoTypes, version: VcfVersion) -> bool {
-    canonical_info(text, info_types, version).is_some()
+    canonical_info(text, info_types, version, false).is_some()
 }
 
-/// [`raw_info_is_canonical`], answering with the text of `END` when it is: `Some(None)` when
-/// there is none, and `Some(Some(""))` for a bare `END`.
+/// What [`canonical_info`] found of a canonical INFO text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CanonicalInfo<'t> {
+    /// The text of `END`: `None` when there is none, `Some("")` for a bare `END`.
+    pub end: Option<&'t str>,
+    /// Every key is declared in the header, so an encoder with its INFO ids need not look again.
+    pub declared: bool,
+}
+
+/// [`raw_info_is_canonical`], answering with what it found when it is. Every key is looked up
+/// only when `check_keys` asks for [`CanonicalInfo::declared`]; otherwise it is `false`.
 fn canonical_info<'t>(
     text: &'t str,
     info_types: &InfoTypes,
     version: VcfVersion,
-) -> Option<Option<&'t str>> {
-    if text.is_empty() || text == MISSING_VALUE || text.bytes().any(|b| b == b'\t' || b == b' ') {
+    check_keys: bool,
+) -> Option<CanonicalInfo<'t>> {
+    if text.is_empty() || text == MISSING_VALUE {
         return None;
     }
     let percent = matches!(
         TextTransformer::for_version(version),
         TextTransformer::PercentEncoded
     );
+    // One pass over the bytes, `info_fields` and the tab, space and `%` checks fused: INFO is most
+    // of a sites-only line. A key stops at `;` or `=`, a value only at `;`.
+    const KEY_STOP: u8 = 1;
+    const VALUE_STOP: u8 = 2;
+    const REFUSE: u8 = 4;
+    const PERCENT: u8 = 8;
+    static CLASS: [u8; 256] = {
+        let mut class = [0u8; 256];
+        class[b';' as usize] = KEY_STOP | VALUE_STOP;
+        class[b'=' as usize] = KEY_STOP;
+        class[b'\t' as usize] = REFUSE;
+        class[b' ' as usize] = REFUSE;
+        class[b'%' as usize] = PERCENT;
+        class
+    };
+    let value_stop = VALUE_STOP | REFUSE | if percent { PERCENT } else { 0 };
+    let bytes = text.as_bytes();
     let mut previous: Option<&str> = None;
     let mut end = None;
-    for (_, key, value) in info_fields(text) {
+    let mut declared = true;
+    let mut from = 0;
+    loop {
+        let mut at = from;
+        while at < bytes.len() && CLASS[bytes[at] as usize] & (KEY_STOP | REFUSE) == 0 {
+            at += 1;
+        }
+        // Every boundary is at an ASCII byte, so every slice is on a char boundary.
+        let key = &text[from..at];
         if key.is_empty() || previous.is_some_and(|previous| key <= previous) {
             return None;
         }
         previous = Some(key);
+        let value = if at < bytes.len() && bytes[at] == b'=' {
+            let value_from = at + 1;
+            at = value_from;
+            while at < bytes.len() && CLASS[bytes[at] as usize] & value_stop == 0 {
+                at += 1;
+            }
+            Some(&text[value_from..at])
+        } else {
+            None
+        };
+        if at < bytes.len() && bytes[at] != b';' {
+            return None; // a tab, a space, or a `%` under 4.3
+        }
         if key == "END" {
             end = Some(value.unwrap_or(""));
         }
+        // Only a bare key and a `0` need their type to be judged.
+        let line_type = if check_keys || value.is_none_or(|value| value == "0") {
+            info_types.get(key)
+        } else {
+            None
+        };
+        declared &= line_type.is_some();
         match value {
             Some(value) => {
-                if value.is_empty()
-                    || (percent && value.contains('%'))
-                    || (value == "0" && info_types.get(key) == Some(LineType::Flag))
-                {
+                if value.is_empty() || (value == "0" && line_type == Some(LineType::Flag)) {
                     return None;
                 }
             }
             None => {
-                if info_types.get(key).is_some_and(|t| t != LineType::Flag) {
+                if line_type.is_some_and(|t| t != LineType::Flag) {
                     return None;
                 }
             }
         }
+        if at == bytes.len() {
+            return Some(CanonicalInfo {
+                end,
+                declared: declared && check_keys,
+            });
+        }
+        from = at + 1;
     }
-    Some(end)
+}
+
+/// What [`raw_site`] proved of a line: where its eight site columns end, and the site.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RawSite {
+    pub cols: [u32; NUM_STANDARD_FIELDS],
+    pub start: i64,
+    pub stop: i64,
+    /// INFO is not `.`: it is kept as text.
+    pub info_kept: bool,
+    /// Every INFO key is declared in the header the record was read with.
+    pub info_declared: bool,
+    pub qual: QualText,
+}
+
+/// How QUAL's text becomes what `formatQualValue` writes for it: as it is (`.`, `5`, `5.25`), with
+/// a `0` added (`5.2` is `5.20`), or cut at the point (`5.0` and `5.00` are `5`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QualText {
+    AsIs,
+    Pad,
+    Whole,
+    /// Parsed and formatted as the decode then the encode would.
+    Value,
+}
+
+/// Whether the codec would decode `line` without refusing it and the encoder would write its
+/// eight site columns back exactly as they are, the decision picard-rs's raw-sites grammar made:
+/// POS digits with no leading zero; REF bases, ALT `.` or distinct bases other than REF, `*` or
+/// `<ID>`; QUAL `.` or as `%.2f` then the `.00` trim prints it; FILTER `.`, `PASS` or a sorted
+/// list; INFO `.` or [`raw_info_is_canonical`] with an integer END. `None` sends the line to the
+/// whole decode, which refuses it or rewrites a column.
+pub(crate) fn raw_site(
+    line: &str,
+    expected: usize,
+    info_types: &InfoTypes,
+    check_keys: bool,
+    version: VcfVersion,
+) -> Option<RawSite> {
+    // A leading tab is skipped by the splitter, so CHROM would not start the line.
+    if line.starts_with(['\t', '#']) {
+        return None;
+    }
+    // `split_into` with `expected` tokens, condensed: the first `expected - 1` columns, then the
+    // rest of the line, which is never scanned here -- INFO's own pass refuses a tab in it.
+    let bytes = line.as_bytes();
+    let mut tokens = [""; NUM_STANDARD_FIELDS + 1];
+    let mut from = 0;
+    for token in &mut tokens[..expected - 1] {
+        let tab = find_byte(bytes, from, b'\t')?;
+        *token = &line[from..tab];
+        from = tab + 1;
+    }
+    tokens[expected - 1] = &line[from..];
+    let [_, pos, id, reference, alts, qual, filter, info, ..] = tokens;
+    let digits = |text: &[u8]| !text.is_empty() && text.iter().all(u8::is_ascii_digit);
+    let plain = |text: &[u8]| digits(text) && (text.len() == 1 || text[0] != b'0');
+    let bases = |text: &[u8]| {
+        !text.is_empty()
+            && text
+                .iter()
+                .all(|b| matches!(b, b'A' | b'C' | b'G' | b'T' | b'N'))
+    };
+    if !plain(pos.as_bytes()) || pos.len() > 18 || id.is_empty() || !bases(reference.as_bytes()) {
+        return None;
+    }
+    if alts != MISSING_VALUE {
+        let entries = || alts.as_bytes().split(|&b| b == b',');
+        for (index, alt) in entries().enumerate() {
+            let symbolic = alt.len() > 2
+                && alt[0] == b'<'
+                && alt[alt.len() - 1] == b'>'
+                && !alt[1..alt.len() - 1]
+                    .iter()
+                    .any(|b| matches!(b, b'<' | b'>' | b'[' | b']'));
+            if !(bases(alt) || alt == b"*" || symbolic)
+                || alt == reference.as_bytes()
+                || entries().take(index).any(|seen| seen == alt)
+            {
+                return None;
+            }
+        }
+    }
+    // QUAL with at most two decimals, below 1e7: `%.2f` of its value is the text with two
+    // decimals (`qual * 100` is within an ulp of an integer), and the `.00` trim follows. Any
+    // other number (`3.5e+06`, `007`, `1.234`) is formatted from its value at the write.
+    let qual_text = if qual == MISSING_VALUE {
+        QualText::AsIs
+    } else {
+        let point = qual.bytes().position(|b| b == b'.');
+        let (whole, decimals) = match point {
+            Some(at) => (&qual.as_bytes()[..at], &qual.as_bytes()[at + 1..]),
+            None => (qual.as_bytes(), &b""[..]),
+        };
+        if !plain(whole)
+            || whole.len() > 7
+            || (point.is_some() && (decimals.len() > 2 || !digits(decimals)))
+        {
+            parse_qual(qual).ok()?;
+            QualText::Value
+        } else if !decimals.iter().all(|&b| b == b'0') {
+            if decimals.len() == 1 {
+                QualText::Pad
+            } else {
+                QualText::AsIs
+            }
+        } else if point.is_some() {
+            QualText::Whole
+        } else {
+            QualText::AsIs
+        }
+    };
+    if filter != MISSING_VALUE && filter != "PASS" {
+        let mut previous: &[u8] = b"";
+        for (index, f) in filter.as_bytes().split(|&b| b == b';').enumerate() {
+            if f.is_empty() || (index > 0 && f < previous) {
+                return None;
+            }
+            previous = f;
+        }
+        if filter == "0" {
+            return None;
+        }
+    }
+    let start: i64 = pos.parse().ok()?;
+    let (info_kept, end, info_declared) = if info == MISSING_VALUE {
+        (false, None, true)
+    } else {
+        let canonical = canonical_info(info, info_types, version, check_keys)?;
+        (true, canonical.end, canonical.declared)
+    };
+    let stop = match end {
+        Some(end) => end.parse().ok()?,
+        None => start + reference.len() as i64 - 1,
+    };
+    let end_of =
+        |column: &str| (column.as_ptr() as usize - line.as_ptr() as usize + column.len()) as u32;
+    let mut cols = [0u32; NUM_STANDARD_FIELDS];
+    for (end, column) in cols.iter_mut().zip(&tokens) {
+        *end = end_of(column);
+    }
+    Some(RawSite {
+        cols,
+        start,
+        stop,
+        info_kept,
+        info_declared,
+        qual: qual_text,
+    })
 }
 
 /// The value text of `key` in a canonical INFO text: `""` for a bare key, `None` when absent.
@@ -560,7 +845,7 @@ fn generate_exception(line_number: usize, message: &str) -> RecordError {
 ///
 /// Three answers, not two: `.` is "no quality", a VCF 3 style `-1` is *also* "no quality" (within
 /// an epsilon, so `-1.0` and `-0.9999999` both qualify), and anything else is divided by -10.
-fn parse_qual(text: &str) -> Result<f64, RecordError> {
+pub(crate) fn parse_qual(text: &str) -> Result<f64, RecordError> {
     if text == MISSING_VALUE {
         return Ok(NO_LOG10_PERROR);
     }
@@ -795,6 +1080,112 @@ fn bad_allele_bases_text(allele: &str) -> String {
             .to_string();
     }
     format!("unparsable vcf record with allele {allele}")
+}
+
+#[cfg(test)]
+mod find_byte_tests {
+    /// Eight at a time finds what one at a time finds, wherever the needle and the start fall.
+    #[test]
+    fn find_byte_is_position() {
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        for _ in 0..20_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let len = (state % 40) as usize;
+            let bytes: Vec<u8> = (0..len)
+                .map(|i| [b'\t', b'A', 0x89, 0x08, 0x0a, 0xff][((state >> (i % 50)) % 6) as usize])
+                .collect();
+            for from in 0..=len {
+                for needle in [b'\t', b'A', 0x89] {
+                    assert_eq!(
+                        super::find_byte(&bytes, from, needle),
+                        bytes[from..]
+                            .iter()
+                            .position(|&b| b == needle)
+                            .map(|p| p + from),
+                        "{bytes:?} {from} {needle}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod canonical_info_tests {
+    use super::*;
+
+    /// The checks as they were, one by one over `info_fields`: the fused pass must agree.
+    fn reference<'t>(
+        text: &'t str,
+        types: &InfoTypes,
+        version: VcfVersion,
+    ) -> Option<Option<&'t str>> {
+        if text.is_empty() || text == MISSING_VALUE || text.bytes().any(|b| b == b'\t' || b == b' ')
+        {
+            return None;
+        }
+        let percent = matches!(
+            TextTransformer::for_version(version),
+            TextTransformer::PercentEncoded
+        );
+        let (mut previous, mut end): (Option<&str>, _) = (None, None);
+        for (_, key, value) in info_fields(text) {
+            if key.is_empty() || previous.is_some_and(|previous| key <= previous) {
+                return None;
+            }
+            previous = Some(key);
+            if key == "END" {
+                end = Some(value.unwrap_or(""));
+            }
+            match value {
+                Some(v) if v.is_empty() || (percent && v.contains('%')) => return None,
+                Some(v) if v == "0" && types.get(key) == Some(LineType::Flag) => return None,
+                None if types.get(key).is_some_and(|t| t != LineType::Flag) => return None,
+                _ => {}
+            }
+        }
+        Some(end)
+    }
+
+    /// Every text of up to six bytes over the bytes that matter agrees with the reference.
+    #[test]
+    fn fused_pass_is_the_field_walk() {
+        let types = InfoTypes::from_types(
+            [
+                ("F", LineType::Flag),
+                ("I", LineType::Integer),
+                ("END", LineType::Integer),
+            ]
+            .into_iter()
+            .map(|(k, t)| (k.to_string(), t))
+            .collect(),
+        );
+        let alphabet = ["F", "I", "END", ";", "=", "%", "\t", " ", "0", ".", "Z"];
+        let mut texts = vec![String::new()];
+        for _ in 0..5 {
+            let longer: Vec<String> = texts
+                .iter()
+                .flat_map(|t| alphabet.iter().map(move |a| format!("{t}{a}")))
+                .collect();
+            texts.extend(longer);
+            texts.dedup();
+        }
+        for text in &texts {
+            for version in [VcfVersion::Vcf4_2, VcfVersion::Vcf4_3] {
+                let declared = info_fields(text).all(|(_, key, _)| types.get(key).is_some());
+                for check_keys in [false, true] {
+                    assert_eq!(
+                        canonical_info(text, &types, version, check_keys)
+                            .map(|c| (c.end, c.declared)),
+                        reference(text, &types, version).map(|end| (end, declared && check_keys)),
+                        "{text:?} {version:?}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

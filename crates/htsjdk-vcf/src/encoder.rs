@@ -22,11 +22,11 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::allele::Allele;
 use crate::header::{HeaderLine, VcfHeader};
 use crate::reader::SiteRecord;
+use crate::record_parse::{IdSet, QualText};
 use crate::variant::{Genotype, Value, VariantContext};
 
 /// Missing-from-header handling, mirroring `allowMissingFieldsInHeader`.
@@ -53,46 +53,6 @@ pub enum EncodeError {
     UnavailableGenotype(String),
     /// A deferred genotype block that did not parse when the encoder needed it (decision 0048).
     Genotypes(crate::genotypes_context::GenotypeError),
-}
-
-/// The header's IDs, looked up for every INFO and FORMAT key of every record: a few dozen short
-/// ASCII keys, where SipHash's rounds were a fifth of encoding. FxHash's word step instead.
-/// shortcut: not collision-resistant; a header crafted to collide only slows its own encoding.
-type IdSet = HashSet<String, BuildHasherDefault<IdHasher>>;
-
-#[derive(Default)]
-struct IdHasher(u64);
-
-impl IdHasher {
-    fn add(&mut self, word: u64) {
-        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
-    }
-}
-
-impl Hasher for IdHasher {
-    fn write(&mut self, bytes: &[u8]) {
-        let (words, rest) = bytes.as_chunks::<8>();
-        for word in words {
-            self.add(u64::from_le_bytes(*word));
-        }
-        if !rest.is_empty() {
-            // Byte by byte: a copy of a length known only here is a call to memmove.
-            let word = rest
-                .iter()
-                .rev()
-                .fold(0u64, |word, &byte| word << 8 | byte as u64);
-            self.add(word);
-        }
-    }
-
-    fn write_u8(&mut self, byte: u8) {
-        self.add(byte as u64);
-    }
-
-    fn finish(&self) -> u64 {
-        // The table picks buckets from the low bits, which the multiply leaves weakest.
-        self.0.rotate_left(26)
-    }
 }
 
 /// What [`VcfEncoder`] looks up in its header for every record: the INFO, FORMAT and FILTER ids
@@ -152,6 +112,9 @@ pub struct VcfEncoder<'a> {
     /// `outputTrailingFormatFields`. htsjdk defaults it to false, i.e. trailing missing fields
     /// *are* trimmed.
     output_trailing_format_fields: bool,
+    /// The [`InfoTypes`](crate::record_parse::InfoTypes) build last checked against the INFO ids,
+    /// shifted left one, with the low bit set when the ids hold every one of its keys.
+    covered: std::sync::atomic::AtomicU64,
 }
 
 impl<'a> VcfEncoder<'a> {
@@ -173,6 +136,7 @@ impl<'a> VcfEncoder<'a> {
             ids,
             missing_fields: MissingFields::default(),
             output_trailing_format_fields: false,
+            covered: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -186,12 +150,25 @@ impl<'a> VcfEncoder<'a> {
         self
     }
 
+    /// Whether the header's INFO ids hold every id of `types`, remembered for the last `types`.
+    fn covers(&self, types: &crate::record_parse::InfoTypes) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let seen = self.covered.load(Relaxed);
+        if seen >> 1 == types.id() {
+            return seen & 1 == 1;
+        }
+        let covered = types.ids().all(|id| self.ids.info_ids.contains(id));
+        self.covered
+            .store(types.id() << 1 | u64::from(covered), Relaxed);
+        covered
+    }
+
     fn check_header(
         &self,
         present: bool,
         key: &str,
         field: &'static str,
-        vc: &VariantContext,
+        (contig, start): (&str, i64),
     ) -> Result<(), EncodeError> {
         if present || self.missing_fields == MissingFields::Allow {
             Ok(())
@@ -199,8 +176,8 @@ impl<'a> VcfEncoder<'a> {
             Err(EncodeError::MissingFromHeader {
                 key: key.to_string(),
                 field,
-                contig: vc.contig.clone(),
-                start: vc.start,
+                contig: contig.to_string(),
+                start,
             })
         }
     }
@@ -230,7 +207,10 @@ impl<'a> VcfEncoder<'a> {
     /// without decoding the INFO text to get there. Untouched, that text is copied; with
     /// attributes put since the read, they are merged into it by key.
     pub fn encode_site_into(&self, site: &SiteRecord, out: &mut String) -> Result<(), EncodeError> {
-        self.encode_with_info(&site.variant, site.raw_info.as_deref(), out)
+        match site.decoded() {
+            Some(vc) => self.encode_with_info(vc, site.kept_info(), out),
+            None => self.encode_raw_site(site, out),
+        }
     }
 
     fn encode_with_info(
@@ -269,27 +249,162 @@ impl<'a> VcfEncoder<'a> {
         }
         out.push('\t');
 
-        self.append_filter_string(vc, out)?;
+        let site = (vc.contig.as_str(), vc.start);
+        self.write_filters(vc.filters.as_deref(), site, out)?;
         out.push('\t');
+        self.write_info(&vc.attributes, raw_info, false, site, out)?;
 
-        // INFO. The TreeMap is the ordering: keys come out in ASCII order, the last value put for
-        // a key winning and a dropped one (`false`) not put at all. A stable sort of the borrowed
-        // entries is that map, without building it or copying a value.
-        let raw_fields = raw_info.map(crate::record_parse::info_fields);
-        if self.missing_fields != MissingFields::Allow {
-            for (_, key, _) in raw_fields.clone().into_iter().flatten() {
-                self.check_header(self.ids.info_ids.contains(key), key, "INFO", vc)?;
+        // FORMAT and the sample columns.
+        //
+        // A record read from a file and never looked at is written from the file's own text, FORMAT
+        // column included, so its key order is the INPUT's rather than the recomputed one. That is
+        // `isLazyWithData()` in the reference, and it is the difference between
+        // `GT:GQ:DP` copied through and `GT:DP:GQ` rebuilt (#222). The header's samples are not
+        // consulted: the text is copied under a reordered, subset, superset or sites-only header
+        // alike, columns as the file had them. A file whose samples are not sorted never gets
+        // here untouched, because the read decodes it, as `parseVCFLine` does.
+        if let Some(unparsed) = vc.genotypes.unparsed() {
+            out.push('\t');
+            out.push_str(unparsed);
+            return Ok(());
+        }
+        // `calcVCFGenotypeKeys` reaches the genotypes, which is where a deferred block is parsed
+        // and, if it is malformed, refused.
+        vc.genotypes.try_peek().map_err(EncodeError::Genotypes)?;
+        let keys = vc.calc_vcf_genotype_keys(!self.header.samples.is_empty());
+        if !keys.is_empty() {
+            for key in &keys {
+                self.check_header(
+                    self.ids.format_ids.contains(key.as_str()),
+                    key,
+                    "FORMAT",
+                    (&vc.contig, vc.start),
+                )?;
+            }
+            out.push('\t');
+            for (index, key) in keys.iter().enumerate() {
+                if index > 0 {
+                    out.push(':');
+                }
+                out.push_str(key);
+            }
+            self.append_genotype_data(vc, &keys, out)?;
+        }
+
+        Ok(())
+    }
+
+    /// [`Self::encode_site_into`] for a record never decoded: its columns as read, but FILTER and
+    /// INFO where something was set or put. The read proved the text is what encoding the decoded
+    /// record would write, so the header checks are all that is left of the encoder.
+    fn encode_raw_site(&self, record: &SiteRecord, out: &mut String) -> Result<(), EncodeError> {
+        let (line, cols) = (record.line(), record.cols());
+        let site = (record.contig(), record.start());
+        // CHROM through ALT, then QUAL as `formatQualValue` writes it.
+        let qual_from = cols[4] as usize + 1;
+        let qual = &line[qual_from..cols[5] as usize];
+        out.push_str(&line[..qual_from]);
+        match record.qual_text() {
+            QualText::AsIs => out.push_str(qual),
+            QualText::Pad => {
+                out.push_str(qual);
+                out.push('0');
+            }
+            QualText::Whole => out.push_str(qual.split_once('.').map_or(qual, |(whole, _)| whole)),
+            QualText::Value => {
+                let log10_p_error =
+                    crate::record_parse::parse_qual(qual).expect("the read proved QUAL parses");
+                if log10_p_error != crate::variant::NO_LOG10_PERROR {
+                    // `getPhredScaledQual()`, as the decoded record would answer it.
+                    format_qual_value_into((log10_p_error * -10.0) + 0.0, out);
+                } else {
+                    out.push('.');
+                }
             }
         }
-        for (key, _) in &vc.attributes {
-            self.check_header(self.ids.info_ids.contains(key.as_str()), key, "INFO", vc)?;
+        out.push('\t');
+        match record.set_filters_value() {
+            Some(filters) => self.write_filters(filters.as_deref(), site, out)?,
+            None => {
+                let filter = &line[cols[5] as usize + 1..cols[6] as usize];
+                if filter != "." && filter != "PASS" {
+                    for f in filter.split(';') {
+                        self.check_header(self.ids.filter_ids.contains(f), f, "FILTER", site)?;
+                    }
+                }
+                out.push_str(filter);
+            }
+        }
+        out.push('\t');
+        let info = &line[cols[6] as usize + 1..cols[7] as usize];
+        // The read found every key in its header's INFO types: when this header declares them all
+        // too, no key of the text can be missing from it.
+        let checked = record.declared_by().is_some_and(|types| self.covers(types));
+        let raw_info = record.info_kept().then_some(info);
+        self.write_info(record.puts(), raw_info, checked, site, out)?;
+        // The genotype block, tab included, copied as `unparsed()` is.
+        out.push_str(&line[cols[7] as usize..]);
+        Ok(())
+    }
+
+    /// `getFilterString`.
+    ///
+    /// The three states are distinct in the output: filtered prints the sorted filters, applied
+    /// and passed prints `PASS`, never applied prints `.`.
+    fn write_filters(
+        &self,
+        filters: Option<&[String]>,
+        site: (&str, i64),
+        out: &mut String,
+    ) -> Result<(), EncodeError> {
+        match filters {
+            Some(listed) if !listed.is_empty() => {
+                // Sorted by reference: the strings stay where they are and only the pointers move.
+                let mut filters: Vec<&str> = listed.iter().map(String::as_str).collect();
+                for f in &filters {
+                    self.check_header(self.ids.filter_ids.contains(*f), f, "FILTER", site)?;
+                }
+                filters.sort_unstable();
+                for (index, f) in filters.iter().enumerate() {
+                    if index > 0 {
+                        out.push(';');
+                    }
+                    out.push_str(f);
+                }
+            }
+            Some(_) => out.push_str("PASS"),
+            None => out.push('.'),
+        }
+        Ok(())
+    }
+
+    /// INFO: the attributes, merged by key into `raw_info` when the read kept it as text.
+    ///
+    /// The TreeMap is the ordering: keys come out in ASCII order, the last value put for a key
+    /// winning and a dropped one (`false`) not put at all. A stable sort of the borrowed entries
+    /// is that map, without building it or copying a value.
+    fn write_info(
+        &self,
+        attributes: &[(String, Value)],
+        raw_info: Option<&str>,
+        raw_checked: bool,
+        site: (&str, i64),
+        out: &mut String,
+    ) -> Result<(), EncodeError> {
+        let raw_fields = raw_info.map(crate::record_parse::info_fields);
+        if self.missing_fields != MissingFields::Allow && !raw_checked {
+            for (_, key, _) in raw_fields.clone().into_iter().flatten() {
+                self.check_header(self.ids.info_ids.contains(key), key, "INFO", site)?;
+            }
+        }
+        for (key, _) in attributes {
+            self.check_header(self.ids.info_ids.contains(key.as_str()), key, "INFO", site)?;
         }
         match raw_fields {
             // The text is canonical: sorted, one field per key, each as it would format.
-            Some(_) if vc.attributes.is_empty() => out.push_str(raw_info.unwrap_or_default()),
+            Some(_) if attributes.is_empty() => out.push_str(raw_info.unwrap_or_default()),
             raw_fields => {
-                let mut info: Vec<(&str, &Value)> = vc
-                    .attributes
+                let mut info: Vec<(&str, &Value)> = attributes
                     .iter()
                     .map(|(key, value)| (key.as_str(), value))
                     .collect();
@@ -317,79 +432,6 @@ impl<'a> VcfEncoder<'a> {
             }
         }
 
-        // FORMAT and the sample columns.
-        //
-        // A record read from a file and never looked at is written from the file's own text, FORMAT
-        // column included, so its key order is the INPUT's rather than the recomputed one. That is
-        // `isLazyWithData()` in the reference, and it is the difference between
-        // `GT:GQ:DP` copied through and `GT:DP:GQ` rebuilt (#222). The header's samples are not
-        // consulted: the text is copied under a reordered, subset, superset or sites-only header
-        // alike, columns as the file had them. A file whose samples are not sorted never gets
-        // here untouched, because the read decodes it, as `parseVCFLine` does.
-        if let Some(unparsed) = vc.genotypes.unparsed() {
-            out.push('\t');
-            out.push_str(unparsed);
-            return Ok(());
-        }
-        // `calcVCFGenotypeKeys` reaches the genotypes, which is where a deferred block is parsed
-        // and, if it is malformed, refused.
-        vc.genotypes.try_peek().map_err(EncodeError::Genotypes)?;
-        let keys = vc.calc_vcf_genotype_keys(!self.header.samples.is_empty());
-        if !keys.is_empty() {
-            for key in &keys {
-                self.check_header(
-                    self.ids.format_ids.contains(key.as_str()),
-                    key,
-                    "FORMAT",
-                    vc,
-                )?;
-            }
-            out.push('\t');
-            for (index, key) in keys.iter().enumerate() {
-                if index > 0 {
-                    out.push(':');
-                }
-                out.push_str(key);
-            }
-            self.append_genotype_data(vc, &keys, out)?;
-        }
-
-        Ok(())
-    }
-
-    /// `getFilterString`.
-    ///
-    /// The three states are distinct in the output: filtered prints the sorted filters, applied
-    /// and passed prints `PASS`, never applied prints `.`.
-    fn append_filter_string(
-        &self,
-        vc: &VariantContext,
-        out: &mut String,
-    ) -> Result<(), EncodeError> {
-        if vc.is_filtered() {
-            // Sorted by reference: the strings stay where they are and only the pointers move.
-            let mut filters: Vec<&str> = vc
-                .filters
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .map(String::as_str)
-                .collect();
-            for f in &filters {
-                self.check_header(self.ids.filter_ids.contains(*f), f, "FILTER", vc)?;
-            }
-            filters.sort_unstable();
-            for (index, f) in filters.iter().enumerate() {
-                if index > 0 {
-                    out.push(';');
-                }
-                out.push_str(f);
-            }
-        } else if vc.filters_were_applied() {
-            out.push_str("PASS");
-        } else {
-            out.push('.');
-        }
         Ok(())
     }
 
