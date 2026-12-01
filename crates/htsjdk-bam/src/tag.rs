@@ -170,16 +170,41 @@ pub fn tag_value_type(value: &TagValue) -> Result<u8, TagError> {
 ///
 /// Not a UTF-8 encoding and not a lossy-ASCII conversion. `é` (U+00E9) becomes the single
 /// byte `0xE9`, and a supplementary character becomes its two surrogate halves truncated to
-/// two bytes. This is faithful to htsjdk, which is the only property that matters here.
-fn string_to_bytes(s: &str) -> Vec<u8> {
-    s.encode_utf16().map(|u| (u & 0xFF) as u8).collect()
+/// two bytes. This is faithful to htsjdk, which is the only property that matters here. An ASCII
+/// string, which almost every tag holds, has one UTF-16 unit per byte and is its own bytes.
+fn write_string_bytes(out: &mut Vec<u8>, s: &str) {
+    if s.is_ascii() {
+        out.extend_from_slice(s.as_bytes());
+    } else {
+        out.extend(s.encode_utf16().map(|u| (u & 0xFF) as u8));
+    }
+}
+
+/// Whether `write_tag` writes `value` as bytes that read back as `value`: not a NaN, which equals
+/// nothing, nor a string with a NUL in it or beyond ASCII; the other types take the long way.
+fn reads_back_as_written(value: &TagValue) -> bool {
+    match value {
+        TagValue::Int(_) | TagValue::Char(_) => true,
+        TagValue::Float(f) => !f.is_nan(),
+        TagValue::Str(s) => s.is_ascii() && !s.as_bytes().contains(&0),
+        _ => false,
+    }
+}
+
+/// `String.length()`: the UTF-16 units [`write_string_bytes`] writes a byte each for.
+fn utf16_len(s: &str) -> usize {
+    if s.is_ascii() {
+        s.len()
+    } else {
+        s.encode_utf16().count()
+    }
 }
 
 /// `BinaryTagCodec.getBinaryValueSize`.
 pub fn binary_value_size(value: &TagValue) -> Result<usize, TagError> {
     Ok(match value {
-        // `String.length()` is UTF-16 units, matching `string_to_bytes` byte for byte.
-        TagValue::Str(s) => s.encode_utf16().count() + 1,
+        // `String.length()` is UTF-16 units, matching `write_string_bytes` byte for byte.
+        TagValue::Str(s) => utf16_len(s) + 1,
         TagValue::Char(_) => 1,
         TagValue::Float(_) => 4,
         TagValue::Int(v) => match integer_type(*v)? {
@@ -208,7 +233,7 @@ pub fn write_tag(out: &mut Vec<u8>, tag: Tag, value: &TagValue) -> Result<(), Ta
 
     match value {
         TagValue::Str(s) => {
-            out.extend_from_slice(&string_to_bytes(s));
+            write_string_bytes(out, s);
             out.push(0);
         }
         TagValue::Char(c) => out.push(*c),
@@ -412,11 +437,23 @@ pub(crate) fn prefix_hash(bytes: &[u8]) -> u64 {
     (hash ^ (hash >> 32)).wrapping_mul(K)
 }
 
-/// Where the first NUL is: std's word-at-a-time `memchr`, which `CStr` goes through.
+/// Where the first NUL is. A tag's string is a few bytes to a few dozen, where std's `memchr`
+/// spends more on aligning than on looking: this reads eight bytes at a time from the start.
+#[inline]
 fn nul_at(bytes: &[u8]) -> Option<usize> {
-    std::ffi::CStr::from_bytes_until_nul(bytes)
-        .ok()
-        .map(|s| s.count_bytes())
+    const LOW: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    let mut at = 0;
+    while let Some(word) = bytes.get(at..at + 8) {
+        let word = u64::from_le_bytes(word.try_into().expect("eight"));
+        // The lowest byte flagged is the first zero: a borrow only flags bytes above one.
+        let zeros = word.wrapping_sub(LOW) & !word & HIGH;
+        if zeros != 0 {
+            return Some(at + (zeros.trailing_zeros() / 8) as usize);
+        }
+        at += 8;
+    }
+    bytes[at..].iter().position(|&b| b == 0).map(|i| at + i)
 }
 
 impl Tags {
@@ -523,6 +560,17 @@ impl Tags {
         if self.write(&mut block).is_err() {
             return;
         }
+        // The list is sorted and unique and `write_tag` picks each integer's narrowest type, so
+        // these values read back as themselves without reading the block back to see.
+        if self
+            .entries()
+            .iter()
+            .all(|(_, value)| reads_back_as_written(value))
+        {
+            let count = self.entries().len();
+            *self = Self::from_block(Some(block.into_boxed_slice()), count);
+            return;
+        }
         let Some(count) = canonical_tag_count(&block) else {
             return;
         };
@@ -546,6 +594,50 @@ impl Tags {
             Some(entries) => Cow::Owned(entries),
             None => Cow::Borrowed(self.entries()),
         }
+    }
+
+    /// Each tag's name, type and value bytes, in the list's order, read from the block as it is:
+    /// for a caller that looks at each record's tags once. `None` when only the list can say that
+    /// order (a kept block with tags out of order or repeated, an `H`, an `F` array) and when the
+    /// list is made already.
+    pub fn in_block_order(&self) -> Option<Vec<(Tag, u8, &[u8])>> {
+        let state = self.state.load(Ordering::Acquire);
+        if state & MADE != 0 {
+            return None;
+        }
+        // SAFETY: nothing writes this cell through `&self`.
+        let block = unsafe { &*self.block.get() }.as_deref().unwrap_or_default();
+        let raw = state & RAW != 0;
+        let block = if raw {
+            &block[..block.len() - RAW_HASH_SIZE]
+        } else {
+            block
+        };
+        let mut tags = Vec::with_capacity(16);
+        let mut at = 0;
+        while at < block.len() {
+            let tag = Tag(i16::from_le_bytes([block[at], block[at + 1]]));
+            let ty = block[at + 2];
+            if raw && tags.last().is_some_and(|(last, _, _)| *last >= tag) {
+                return None;
+            }
+            at += 3;
+            let (width, used) = match ty {
+                b'Z' => {
+                    let end =
+                        nul_at(&block[at..]).expect("a block is kept only once it was walked");
+                    (end, end + 1)
+                }
+                b'H' => return None,
+                _ => {
+                    let width = canonical_value_width(block, at, ty)?;
+                    (width, width)
+                }
+            };
+            tags.push((tag, ty, &block[at..at + width]));
+            at += used;
+        }
+        Some(tags)
     }
 
     /// [`Self::get`], leaving no list behind when none has been made.
@@ -600,6 +692,46 @@ impl Tags {
         }
     }
 
+    /// [`Self::with_str`] of several tags in one walk of the block: `f` of the string each tag
+    /// holds, in the order asked. A caller reading three tags of every record walks it once, not
+    /// three times. `f` runs holding the record's lock, so it must not reach these tags again.
+    pub fn with_strs<const N: usize, T>(
+        &self,
+        tags: [Tag; N],
+        f: impl FnOnce([Option<&str>; N]) -> T,
+    ) -> T {
+        let mut f = Some(f);
+        let in_block = self.with_unread(|block, raw| {
+            let f = f.take().expect("taken once");
+            let texts = locate_all(block, raw, tags).map(|found| match found {
+                Some((b'Z', at)) => {
+                    let mut cursor = Cursor { bytes: block, at };
+                    let bytes = cursor
+                        .null_terminated_bytes()
+                        .expect("a block is kept only once it was walked");
+                    Some(if bytes.is_ascii() {
+                        // SAFETY: ASCII is UTF-8.
+                        Cow::Borrowed(unsafe { std::str::from_utf8_unchecked(bytes) })
+                    } else {
+                        Cow::Owned(bytes.iter().map(|b| *b as char).collect::<String>())
+                    })
+                }
+                _ => None,
+            });
+            f(texts.each_ref().map(|text| text.as_deref()))
+        });
+        match in_block {
+            Some(answer) => answer,
+            None => {
+                let f = f.take().expect("the block did not take it");
+                f(tags.map(|tag| match self.get(tag) {
+                    Some(TagValue::Str(text)) => Some(text.as_str()),
+                    _ => None,
+                }))
+            }
+        }
+    }
+
     fn look_up(entries: &[(Tag, TagValue)], tag: Tag) -> Option<&TagValue> {
         entries
             .binary_search_by_key(&tag, |(t, _)| *t)
@@ -610,11 +742,67 @@ impl Tags {
     /// `SAMBinaryTagAndValue.insert`: sorted insert, replacing on an equal tag. Like
     /// `setAttribute`, it makes the record stale whatever the value: the block read is dropped.
     pub fn insert(&mut self, tag: Tag, value: TagValue) {
+        let Some(value) = self.insert_in_block(tag, value) else {
+            return;
+        };
         let entries = self.entries_mut();
         match entries.binary_search_by_key(&tag, |(t, _)| *t) {
             Ok(i) => entries[i] = (tag, value),
             Err(i) => entries.insert(i, (tag, value)),
         }
+    }
+
+    /// What a change does first to a kept, non-canonical block, which it makes stale: the
+    /// canonical block its list writes, when [`canonicalized`] can say so without the list.
+    fn settle_raw(&mut self) {
+        if *self.state.get_mut() & (MADE | RAW) != RAW {
+            return;
+        }
+        let canonical = self.raw_parts().and_then(|(tags, _)| canonicalized(tags));
+        if let Some((block, count)) = canonical {
+            *self = Self::from_block(Some(block.into_boxed_slice()), count);
+        }
+    }
+
+    /// [`Self::insert`] into a canonical block that no list has been made of: the tag's bytes
+    /// spliced in where the list would write them, so the block stays canonical and unparsed, as
+    /// the list it reads back as is the list `insert` would have made. `value` comes back where
+    /// that cannot be vouched for: a list is held, the block is not canonical, or the tag's bytes
+    /// do not read back as `value` (a NaN, a string beyond Latin-1).
+    fn insert_in_block(&mut self, tag: Tag, value: TagValue) -> Option<TagValue> {
+        self.settle_raw();
+        let state = *self.state.get_mut();
+        // An empty list is built by inserting, which is no place for a block per tag.
+        if state & (MADE | RAW) != 0 || self.block.get_mut().is_none() {
+            return Some(value);
+        }
+        let mut piece = Vec::new();
+        let round_trips = write_tag(&mut piece, tag, &value).is_ok()
+            && (reads_back_as_written(&value)
+                || canonical_tag_count(&piece) == Some(1)
+                    && decode_canonical(&piece, 1)[0].1 == value);
+        if !round_trips {
+            return Some(value);
+        }
+        let block = self.block.get_mut().as_deref().expect("checked above");
+        let vouched = "a block is kept only once it was walked";
+        let mut at = 0;
+        let width =
+            |at: usize| 3 + canonical_value_width(block, at + 3, block[at + 2]).expect(vouched);
+        while at < block.len() && Tag(i16::from_le_bytes([block[at], block[at + 1]])) < tag {
+            at += width(at);
+        }
+        let replaced =
+            at < block.len() && Tag(i16::from_le_bytes([block[at], block[at + 1]])) == tag;
+        let end = if replaced { at + width(at) } else { at };
+        // The count the state carries, zero for one too big to carry, which stays unknown.
+        let count = match (state >> COUNT_SHIFT) as usize {
+            0 => 0,
+            count => count + usize::from(!replaced),
+        };
+        let spliced = [&block[..at], &piece, &block[end..]].concat();
+        *self = Self::from_block(Some(spliced.into_boxed_slice()), count);
+        None
     }
 
     pub fn get(&self, tag: Tag) -> Option<&TagValue> {
@@ -623,6 +811,11 @@ impl Tags {
 
     /// `SAMRecord.setAttribute(tag, null)`: drop the tag if present.
     pub fn remove(&mut self, tag: Tag) {
+        self.settle_raw();
+        // A canonical block without the tag is what removing it leaves: no list need be made.
+        if *self.state.get_mut() & (MADE | RAW) == 0 && !self.contains(tag) {
+            return;
+        }
         let entries = self.entries_mut();
         if let Ok(i) = entries.binary_search_by_key(&tag, |(t, _)| *t) {
             entries.remove(i);
@@ -914,7 +1107,6 @@ fn locate(block: &[u8], raw: bool, wanted: Tag) -> Option<(u8, usize)> {
     if !raw {
         return locate_in_canonical(block, wanted);
     }
-    let vouched = "a block is kept only once it was walked";
     let (mut at, mut found) = (0, None);
     while at < block.len() {
         let tag = Tag(i16::from_le_bytes([block[at], block[at + 1]]));
@@ -923,16 +1115,97 @@ fn locate(block: &[u8], raw: bool, wanted: Tag) -> Option<(u8, usize)> {
         if tag == wanted {
             found = Some((ty, at));
         }
-        at += match ty {
-            b'Z' | b'H' => nul_at(&block[at..]).expect(vouched) + 1,
-            b'B' if block[at] == b'F' => {
-                let length: [u8; 4] = block[at + 1..at + 5].try_into().expect("four");
-                5 + 4 * u32::from_le_bytes(length) as usize
-            }
-            _ => canonical_value_width(block, at, ty).expect(vouched),
-        };
+        at += raw_value_width(block, at, ty);
     }
     found
+}
+
+/// How many bytes the value of type `ty` at `at` takes in a block [`walk_checked`] went over.
+fn raw_value_width(block: &[u8], at: usize, ty: u8) -> usize {
+    let vouched = "a block is kept only once it was walked";
+    match ty {
+        b'Z' | b'H' => nul_at(&block[at..]).expect(vouched) + 1,
+        b'B' if block[at] == b'F' => {
+            let length: [u8; 4] = block[at + 1..at + 5].try_into().expect("four");
+            5 + 4 * u32::from_le_bytes(length) as usize
+        }
+        _ => canonical_value_width(block, at, ty).expect(vouched),
+    }
+}
+
+/// [`locate`] of each of `wanted` in one walk: the last of each name in a `raw` block, which in a
+/// canonical one is the only one.
+fn locate_all<const N: usize>(
+    block: &[u8],
+    raw: bool,
+    wanted: [Tag; N],
+) -> [Option<(u8, usize)>; N] {
+    let mut found = [None; N];
+    // Past the greatest tag wanted, a canonical block holds none of them.
+    let last = wanted.iter().copied().max();
+    let mut at = 0;
+    while at < block.len() {
+        let tag = Tag(i16::from_le_bytes([block[at], block[at + 1]]));
+        let ty = block[at + 2];
+        at += 3;
+        if !raw && last.is_some_and(|last| tag > last) {
+            break;
+        }
+        for (want, slot) in wanted.iter().zip(found.iter_mut()) {
+            if *want == tag {
+                *slot = Some((ty, at));
+            }
+        }
+        at += raw_value_width(block, at, ty);
+    }
+    found
+}
+
+/// The block that the list of a `raw` one, which [`walk_checked`] went over, writes, and how many
+/// tags it holds: each integer rewritten in the type `getIntegerType` picks, everything else as it
+/// was. `None` where that takes the list to answer: tags out of order or repeated, an `H`, an `F`
+/// array.
+fn canonicalized(raw: &[u8]) -> Option<(Vec<u8>, usize)> {
+    let mut out = Vec::with_capacity(raw.len());
+    let (mut at, mut count, mut previous) = (0, 0, None);
+    while at < raw.len() {
+        let head: [u8; 3] = raw.get(at..at + 3)?.try_into().expect("three");
+        let tag = Tag(i16::from_le_bytes([head[0], head[1]]));
+        if previous.is_some_and(|p| p >= tag) {
+            return None;
+        }
+        previous = Some(tag);
+        at += 3;
+        let word = |width: usize| -> Option<u32> {
+            let mut word = [0u8; 4];
+            word[..width].copy_from_slice(raw.get(at..at + width)?);
+            Some(u32::from_le_bytes(word))
+        };
+        let int = match head[2] {
+            b'c' => Some((i64::from(word(1)? as u8 as i8), 1)),
+            b'C' => Some((i64::from(word(1)?), 1)),
+            b's' => Some((i64::from(word(2)? as u16 as i16), 2)),
+            b'S' => Some((i64::from(word(2)?), 2)),
+            b'i' => Some((i64::from(word(4)? as i32), 4)),
+            b'I' => Some((i64::from(word(4)?), 4)),
+            _ => None,
+        };
+        match int {
+            Some((value, width)) => {
+                write_tag(&mut out, tag, &TagValue::Int(value)).ok()?;
+                at += width;
+            }
+            None => {
+                let width = canonical_value_width(raw, at, head[2])?;
+                out.extend_from_slice(&head);
+                out.extend_from_slice(raw.get(at..at + width)?);
+                at += width;
+            }
+        }
+        count += 1;
+    }
+    debug_assert_eq!(canonical_tag_count(&out), Some(count));
+    Some((out, count))
 }
 
 /// The type of one tag in a block [`canonical_tag_count`] vouched for, and where its value starts.
@@ -1125,6 +1398,18 @@ impl<'a> Cursor<'a> {
         self.at += end + 1;
         Ok(bytes)
     }
+}
+
+/// The value of type `ty` that `bytes`, as [`Tags::in_block_order`] gives them, hold.
+pub(crate) fn value_of(ty: u8, bytes: &[u8]) -> Option<TagValue> {
+    let mut cursor = Cursor { bytes, at: 0 };
+    let value = match ty {
+        b'B' => read_array(&mut cursor),
+        // The string's terminator is not among its bytes.
+        b'Z' | b'H' => return None,
+        _ => read_single_value(ty, &mut cursor),
+    };
+    value.ok()
 }
 
 /// `StringUtil.hexStringToBytes`, which `H` goes through.
@@ -1534,6 +1819,133 @@ mod tests {
     }
 
     #[test]
+    fn compact_keeps_the_list_it_was_given_on_the_short_road_and_the_long_one() {
+        let values = [
+            TagValue::Int(-5),
+            TagValue::Int(70_000),
+            TagValue::Int(4_000_000_000),
+            TagValue::Char(b'Q'),
+            TagValue::Float(-0.0),
+            TagValue::Float(f32::NAN),
+            TagValue::Str("MarkDuplicates.I".into()),
+            TagValue::Str("caf\u{e9}".into()),
+            TagValue::Str("a\u{0}b".into()),
+            TagValue::Str(String::new()),
+        ];
+        for value in values {
+            let mut tags = Tags::default();
+            tags.insert(Tag::new(b"XA"), TagValue::Int(1));
+            tags.insert(Tag::new(b"NM"), value.clone());
+            let (mut before, mut after) = (Vec::new(), Vec::new());
+            tags.write(&mut before).unwrap();
+            let list: Vec<_> = tags.iter().cloned().collect();
+            let mut compacted = tags.clone();
+            compacted.compact();
+            compacted.write(&mut after).unwrap();
+            assert_eq!(before, after, "{value:?}");
+            if !matches!(value, TagValue::Float(f) if f.is_nan()) {
+                assert_eq!(
+                    compacted.iter().cloned().collect::<Vec<_>>(),
+                    list,
+                    "{value:?}"
+                );
+            }
+            if reads_back_as_written(&value) {
+                let count = canonical_tag_count(&before).expect("canonical");
+                assert_eq!(decode_canonical(&before, count), list, "{value:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_string_tag_is_a_byte_per_utf16_unit_ascii_or_not() {
+        for text in [
+            "",
+            "MarkDuplicates.I",
+            "caf\u{e9}",
+            "a\u{1F600}b",
+            "\u{100}x",
+        ] {
+            let units: Vec<u8> = text.encode_utf16().map(|u| (u & 0xFF) as u8).collect();
+            let mut out = Vec::new();
+            write_tag(&mut out, Tag::new(b"XS"), &TagValue::Str(text.into())).unwrap();
+            assert_eq!(&out[3..out.len() - 1], &units[..], "{text:?}");
+            assert_eq!(out.last(), Some(&0));
+            let value = TagValue::Str(text.into());
+            assert_eq!(
+                binary_value_size(&value).unwrap(),
+                units.len() + 1,
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nul_at_finds_the_first_nul_as_a_byte_scan_does() {
+        let mut bytes = [0u8; 40];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        for _ in 0..20_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let len = (seed % 41) as usize;
+            for (i, byte) in bytes.iter_mut().enumerate() {
+                // Mostly non-zero, with 0x01 and 0x80 for the borrow cases, and a NUL now and then.
+                let pick = (seed >> (i % 60)) as u8;
+                *byte = match pick % 11 {
+                    0 => 0,
+                    1 => 1,
+                    2 => 0x80,
+                    3 => 0xFF,
+                    _ => pick | 1,
+                };
+            }
+            let slice = &bytes[..len];
+            assert_eq!(
+                nul_at(slice),
+                slice.iter().position(|&b| b == 0),
+                "{slice:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_strs_answers_as_with_str_does_for_each_tag() {
+        let tag = |name: &[u8; 2]| Tag(i16::from_le_bytes(*name));
+        let mut canonical = Vec::new();
+        let mut made = Tags::new();
+        made.insert(tag(b"RG"), TagValue::Str("rg1".into()));
+        made.insert(tag(b"MC"), TagValue::Str("76M".into()));
+        made.insert(tag(b"NM"), TagValue::Int(2));
+        made.write(&mut canonical).unwrap();
+        let blocks: [&[u8]; 4] = [
+            b"XAZsome-longer-value\0RGZrg\xE91\0AMc\x05NMc\x01",
+            // A repeated tag: the last is the one the list keeps.
+            b"RGZfirst\0MCZ5M\0RGZsecond\0",
+            b"NMi\x01\0\0\0DTZSQ\0RGZx\0",
+            &canonical,
+        ];
+        let wanted = [
+            tag(b"RG"),
+            tag(b"MC"),
+            tag(b"DT"),
+            tag(b"NM"),
+            tag(b"RG"),
+            tag(b"ZZ"),
+        ];
+        for block in blocks {
+            for tags in [
+                Tags::read_lazily(block, b"").unwrap(),
+                Tags::read(block).unwrap(),
+            ] {
+                let one_by_one = wanted.map(|t| tags.with_str(t, |s| s.map(str::to_string)));
+                let at_once = tags.with_strs(wanted, |texts| texts.map(|s| s.map(str::to_string)));
+                assert_eq!(at_once, one_by_one);
+            }
+        }
+    }
+
+    #[test]
     fn threads_racing_for_a_list_all_get_the_same_answers() {
         let block = b"XAZsome-longer-value\0RGZrg1\0AMc\x05NMc\x01";
         let expected = decode_canonical(block, 0);
@@ -1796,6 +2208,84 @@ mod tests {
             order.iter().position(|s| s == "AZ").unwrap(),
         );
         assert!(za < az);
+    }
+
+    /// Inserting into a block read, unparsed, gives the list and the bytes inserting into the list
+    /// gives, wherever the tag lands, and keeps the block unparsed when the value round-trips.
+    #[test]
+    fn inserting_into_a_canonical_block_is_inserting_into_its_list() {
+        let mut list = Tags::new();
+        list.insert(t("MC"), TagValue::Str("150M".into()));
+        list.insert(t("MD"), TagValue::Str("6G5".into()));
+        list.insert(t("NM"), TagValue::Int(1));
+        list.insert(t("AS"), TagValue::Int(-300));
+        let mut bytes = Vec::new();
+        list.write(&mut bytes).unwrap();
+        let inserts = [
+            (t("PG"), TagValue::Str("MarkDuplicates".into()), true),
+            (t("AA"), TagValue::Int(7), true),
+            (t("ZZ"), TagValue::Char(b'x'), true),
+            (t("NM"), TagValue::Int(70_000), true),
+            (t("MD"), TagValue::Str("150".into()), true),
+            (t("XF"), TagValue::Float(f32::NAN), false),
+            (t("XS"), TagValue::Str("\u{263a}".into()), false),
+        ];
+        for (tag, value, stays_unparsed) in inserts {
+            let mut slow = list.clone();
+            slow.insert(tag, value.clone());
+            let mut fast = Tags::read_lazily(&bytes, &[]).unwrap();
+            assert!(fast.with_block(|_| ()).is_some(), "read as a block");
+            fast.insert(tag, value.clone());
+            assert_eq!(
+                fast.with_block(|_| ()).is_some(),
+                stays_unparsed,
+                "{tag:?} {value:?}"
+            );
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            fast.write(&mut a).unwrap();
+            slow.write(&mut b).unwrap();
+            assert_eq!(a, b, "{tag:?} {value:?}");
+            if stays_unparsed {
+                assert_eq!(fast, slow, "{tag:?}");
+                assert_eq!(fast.len(), slow.len());
+            }
+        }
+        // A block as aligners write it, integers wider than they need: the change makes it stale,
+        // and what is written is the list's, whether or not the list is made to write it.
+        let mut wide = Vec::new();
+        for (name, ty, value) in [
+            (b"MC", b'Z', &b"150M\0"[..]),
+            (b"NM", b'i', &6i32.to_le_bytes()[..]),
+            (b"AS", b's', &(-3i16).to_le_bytes()[..]),
+            (b"XS", b'I', &u32::MAX.to_le_bytes()[..]),
+        ] {
+            wide.extend_from_slice(name);
+            wide.push(ty);
+            wide.extend_from_slice(value);
+        }
+        for (tag, value) in [
+            (t("PG"), TagValue::Str("x".into())),
+            (t("NM"), TagValue::Int(1)),
+        ] {
+            let mut fast = Tags::read_lazily(&wide, b"prefix").unwrap();
+            assert!(fast.holds_raw());
+            fast.insert(tag, value.clone());
+            assert!(!fast.holds_raw() && fast.with_block(|_| ()).is_some());
+            let mut slow = Tags::read(&wide).unwrap();
+            slow.insert(tag, value);
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            fast.write(&mut a).unwrap();
+            slow.write(&mut b).unwrap();
+            assert_eq!(a, b);
+            assert_eq!(fast, slow);
+        }
+        // Removing a tag the block does not hold leaves it as read.
+        let mut fast = Tags::read_lazily(&bytes, &[]).unwrap();
+        fast.remove(t("DT"));
+        assert!(fast.with_block(|_| ()).is_some());
+        fast.remove(t("MD"));
+        assert_eq!(fast.get(t("MD")), None);
+        assert_eq!(fast.len(), 3);
     }
 
     #[test]

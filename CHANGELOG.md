@@ -13,13 +13,6 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
 
 ### Changed
 
-- **A multi-interval query no longer drops references a file holds out of dictionary order**,
-  diverging from htsjdk 5.0.0 / GATK 4.7.0.0 on purpose, as htsjdk 6.0.0 does (samtools/htsjdk#1877,
-  issue #1271). `MultipleIntervalsFilter` walked one cursor over every interval, so on an indexed
-  BAM or CRAM whose references are grouped but not in `@SQ` order (`samtools cat` of per-contig
-  files) it silently lost the records of every reference that came later in the file than one
-  sorting after it. Each reference now keeps its own cursor, as htslib does. Six `query` golden
-  rows record 5.0.0's loss and are checked as lifted.
 - `Tags` takes 48 bytes inline rather than 64: one state byte for the lock and for what its two
   cells hold, and a kept block carries its prefix hash in its own allocation.
 - A deferred genotype block frees its parser once parsed, and records on one contig share its name:
@@ -30,40 +23,23 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
   that hands anything unusual to zlib. Both of a parallel writer's block buffers are reused, a
   worker is woken per four blocks rather than per block, and a block is one `write` rather than four.
   Level 1 now beats zlib on incompressible data too.
-- **BCF: a missing value inside a vector stays missing in its place** (htsjdk 6.0.0 #1827, #1828),
-  a deliberate divergence from htsjdk 5.0.0 / GATK 4.7.0.0, which lose data there. Reading, 5.0.0
-  dropped it, so `AC=1,.,3` read as `[1, 3]` and the 3 moved onto the second allele, and cut AD/PL
-  at it, so AD `5,.,7` read as `[5]`; AD/PL with a missing value among the values is now absent, as
-  the VCF reader makes it. Writing, a Float, Integer or String list writes MISSING (or `.`) in
-  place where 5.0.0 skipped it, and an Integer INFO list with a missing value is written where
-  5.0.0 threw `NullPointerException`. BCF 2.1 only: trailing MISSING is still padding, and
-  END_OF_VECTOR is not recognised, since 5.0.0 writes -127 as the INT8 byte 6.0.0 reads as it.
+- **BCF writing is htsjdk 5.0.0's again** (Picard 3.5.0 and GATK 4.7.0.0 both run 5.0.0): a missing
+  value inside a Float or String INFO list, or an Integer or Float FORMAT list, is skipped and the
+  values after it shift (`XF=0.5,.,0.25` is written `0.5,0.25`), and an Integer INFO list holding
+  one throws `NullPointerException`. #295 had taken 6.0.0's #1828, which writes it in place, so
+  the port's BCF differed from Picard's on those records. Oracle-backed by five new `bcf2` cases.
+  Reading is 5.0.0's again too: a MISSING inside a vector is dropped (`XI=11,.,13` reads
+  `XI=11,13`) and AD/PL are cut at it (AD `21,.,23` reads `21`), where #295 had kept it in place
+  (6.0.0's #1827). The `interior-missing` golden row is compared again.
 - **A BAM record holds 15% less**: a tag block the list would write back is kept as read and freed
   when the list is made, and a pass-through writes the block. The new `Tags::find` and `Tags::decoded`
   answer without leaving a list behind, and `Tags::compact` trades a list for its block, which the SAM
   and CRAM readers do. `Tags` is 32 bytes larger inline. Refusals do not move: whatever the walk does
   not vouch for takes the old road, and a differential test holds the two together.
-- **`smart_merge_headers` keeps every contig when the inputs' dictionaries differ**, diverging from
-  htsjdk 5.0.0 / GATK 4.7.0.0 on purpose, as htsjdk 6.0.0 does (samtools/htsjdk#1878, issue #1574).
-  Each contig line kept the index it had in its own header, so merging headers whose dictionaries
-  differ left several contigs at one index, and 5.0.0's writer, which keeps one contig per index,
-  silently lost the others. Merged contigs are now numbered in first-seen order, and the same contig
-  met at another index is no longer warned about. Agreeing dictionaries merge as before; the
-  `smart_merge_headers` golden does not move. 6.0.0's Integer/Float promotion is a separate change and
-  is not taken.
 - **SAM and VCF text no longer grow by doubling**: `read_sam`, `write_sam`, `read_vcf` and `write_vcf`
   size their vectors and strings up front.
 - **CRAM's arithmetic coder and GZIP blocks**: `ByteModel` is one allocation of four bytes per
   symbol rather than two of four each, and a thread keeps its libdeflate compressor between blocks.
-- **CRAM keeps data htsjdk 5.0.0 loses**, as htsjdk 6.0.0 does. This diverges from htsjdk 5.0.0 and
-  GATK 4.7.0.0 on purpose: their CRAMs lose these, without a warning, on input GATK accepts. A mapped
-  read with SEQ `*` keeps its CIGAR, NM and MD (RL is the CIGAR's query length; 5.0.0 read back `0M`,
-  and a 5.0.0-written one now reads back with the CIGAR its features give) (#1837). Unsigned `B`
-  arrays keep their type, and bytes 0x80–0xFF in read names and `Z` tags are kept rather than
-  written as `?` or read as U+FFFD (#1843, #1840). The writer keeps an unpaired read's 0x2, 0x8,
-  0x20, 0x40 and 0x80 flags and its PNEXT (#1887), and an `RG` tag naming no `@RG` line (#1891).
-  A CRAM with an EOF container partway through, as `samtools cat` before 1.13 wrote, is read to its
-  end (#1876). Bytes and reads move only for records like these.
 - **The oracle is htsjdk 5.0.0**, with its runtime dependencies pinned by sha256 and libdeflate
   off image-wide, so every suite runs against 5.0.0 (#271).
 - **CRAM data series are on htslib's content ids**, 11 to 46, where 4.2.0 numbered them 1 to 32.
@@ -84,24 +60,34 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
   their ID as `AbstractVCFCodec` builds them, where they were kept verbatim under their key alone:
   two `##ALT` lines no longer collapse into one when headers are merged, and each renders `ID`
   first.
-- **Two VCF fixes from htsjdk 6.0.0 that turn a 5.0.0 refusal into a read** (`docs/htsjdk-upstream.md`):
-  a space in INFO is read (#1825, issue #1667), and `as_int`, `as_double`, `as_int_list` and
-  `as_double_list` give the default for every spelling of missing (#1849, #1899), where 5.0.0
-  threw `NumberFormatException`. A tab in INFO is still refused, and `as_boolean` still gives
-  5.0.0's `false` for `.`.
+- **Merged VCF headers keep 5.0.0's contigs again**: each contig keeps the index it had in its own
+  header, and `VcfHeader::sorted_lines` (what the writer writes) keeps one contig per index, as the
+  header's `TreeSet` does, so of differing dictionaries only the first header's index range is
+  written. #296 had taken 6.0.0's #1878, which renumbers them; the port's sorted view had kept
+  every contig, interleaved. Oracle-backed by two new `smart_merge_headers` cases.
+- **VCF reads and refuses as 5.0.0 again**: a space in INFO is refused (`does not allow for
+  whitespace in the INFO field`), and `as_int` and `as_int_list` throw `NumberFormatException` on
+  a `.` substring and `as_double` on any missing value, where #291 had taken 6.0.0's #1825, #1849
+  and #1899. The 12 attribute, 1 read and `info-with-space` golden rows are compared again.
 - **An unterminated string tag is refused as 5.0.0 refuses it**:
   `SAMFormatException: Null-terminated string tag value is not null terminated.`, where 4.2.0
   ran off the buffer with a bare `BufferUnderflowException`.
 - **A SAM record ending in one tab is read, as 5.0.0 reads it**, where the port refused it as an
-  empty field; and a FASTA whose first lines are `;` comments is read (htsjdk 6.0.0 #1922), where
-  5.0.0 refused it (`docs/htsjdk-upstream.md`).
+  empty field. A FASTA whose first lines are `;` comments is refused, as 5.0.0 refuses it
+  (`Expected > but saw chr(59)`); #292 had taken 6.0.0's #1922, which skips them.
 - **Reading past the end of an external block is `IllegalStateException`** naming the bytes
   asked for and left, and a stop codec whose block ends before its stop byte is a `CRAMException`
   naming it, where 4.2.0 returned what it had.
-- **Two CRAM fixes from htsjdk 6.0.0 that move no byte 5.0.0 writes** (`docs/htsjdk-upstream.md`):
-  a slice whose QS series is HUFFMAN is read (#1854), where 5.0.0 refused the slice; and a slice
-  whose placed reads are all unmapped spans their starts (#1855), where 5.0.0 threw on the
-  reference lookup and the port wrote a negative span.
+- **CRAM loses what htsjdk 5.0.0 loses again**: a mapped SEQ `*` read reads back `0M` without NM
+  and MD, unsigned `B` arrays are written signed, a `Z` tag char past 0x7F is written `?`, an
+  unpaired read's 0x2, 0x8, 0x20 and 0x40 flags, RNEXT and PNEXT and an `RG` naming no `@RG` line
+  are dropped, and a CRAM ends at its first EOF container. #298 had taken six 6.0.0 fixes (#1837,
+  #1843, #1840, #1887, #1891, #1876). Oracle-backed by the new `cram-data-loss` suite.
+- **CRAM refuses what htsjdk 5.0.0 refuses again**: a slice whose QS series is HUFFMAN is refused
+  (`Encoding not found: value type=BYTE_ARRAY, encoding id=HUFFMAN`), and a slice of placed reads
+  that are all unmapped and start past 1 is refused with 5.0.0's `IllegalArgumentException`
+  (`99 > 0`), where #290 had taken 6.0.0's #1854 and #1855. Before #290 the port wrote that
+  slice with a negative span, which was 5.0.0's neither.
 
 - **A read past 2^29 on a long reference is refused as 5.0.0 refuses it, not a panic.** Indexing
   it overran the 32770-window linear index. `BamWriter::write` now returns `WriteError::Index`

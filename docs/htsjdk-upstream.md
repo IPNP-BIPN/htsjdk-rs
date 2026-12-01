@@ -1,16 +1,26 @@
 # The bug fixes of htsjdk 5.0.1, 5.0.2 and 6.0.0, triaged
 
 htsjdk-rs ports htsjdk 5.0.0, the version GATK 4.7.0.0 and Picard 3.5.0 run and the one the port is
-checked against byte for byte. Upstream has since released 5.0.1, 5.0.2 and 6.0.0. A fix from them
-comes in only if it can't move a byte GATK or Picard writes on an input they process. Each fix
-listed in the three releases' notes is sorted into one of three classes:
+checked against byte for byte. Upstream has since released 5.0.1, 5.0.2 and 6.0.0.
 
-- **(a)** Changes no output on a file GATK or Picard accept: a crash, a wrong refusal, a leak, a
-  race, or speed. These are ported where htsjdk-rs has the bug.
-- **(b)** Changes output GATK 4.7.0.0 or Picard 3.5.0 would write, or the values they decode. These are
-  not ported. Each one is an upstream divergence that htsjdk 6 fixes. Adopt it when GATK and Picard
-  move to htsjdk 6. A fix marked **⚑** repairs a crash or data loss on input GATK accepts, so it is
-  raised with the maintainer rather than decided here.
+**By decision, htsjdk-rs behaves exactly as htsjdk 5.0.0 does, bugs included.** A consumer that pins
+htsjdk-rs must get what GATK 4.7.0.0 and Picard 3.5.0 get, on every input: the same bytes, the same
+records, the same refusals and the same data lost. So no fix from 5.0.1, 5.0.2 or 6.0.0 that moves any
+of those is applied, however clearly it repairs a bug. That includes a fix that only turns a 5.0.0
+refusal into a read, since the refusal is what GATK prints. Only fixes that can't be observed from
+outside stay: a crash where 5.0.0 itself refuses (the port's refusal is then 5.0.0's), a leak, a race,
+speed. The four divergences once taken on purpose (#294, #295, #296, #298) and the three refusals
+lifted by #290, #291 and #292 were reverted to 5.0.0's behaviour (branch `fix/match-htsjdk-500`).
+
+Each fix listed in the three releases' notes is sorted into one of three classes:
+
+- **(a)** Changes nothing GATK or Picard print or write on any input: a leak, a race, speed, or a
+  crash where the port must give 5.0.0's own refusal. These are ported where htsjdk-rs has the bug.
+  A fix that turns 5.0.0's refusal into a read is class (b): the refusal is output.
+- **(b)** Changes output GATK 4.7.0.0 or Picard 3.5.0 would write, the values they decode, or what they
+  refuse. These are not ported. Each one is an upstream divergence that htsjdk 6 fixes. Adopt it
+  when GATK and Picard move to htsjdk 6. A fix marked **⚑** repairs a crash or data loss on input
+  GATK accepts; it is still not ported.
 - **(c)** API-only (Java `Path`, unmodifiable collections, Java serialization, the class path).
   There is nothing to port.
 
@@ -20,8 +30,9 @@ Upstream's own list of what they change is in 6.0.0's "Output that differs from 
 
 The **Port** column gives the htsjdk-rs result for class (a): **ported** (with its htsjdk-rs PR),
 **not present** (the Rust code doesn't have the bug), or **no counterpart** (htsjdk-rs doesn't port
-that code). For a (b) row it notes what 5.0.0 does, or that the port already behaves as 6.0.0
-does, which is a divergence from the oracle in its own right (see the last section).
+that code). For a (b) row it notes what 5.0.0 does, **reverted** where htsjdk-rs had taken the fix
+and 5.0.0's behaviour was put back, or that the port already behaves as 6.0.0 does, which is a
+divergence from the oracle in its own right (see the last section).
 
 ## 5.0.1 and 5.0.2
 
@@ -37,20 +48,20 @@ does, which is a divergence from the oracle in its own right (see the last secti
 
 | Fix | PR | Class | Port |
 |---|---|---|---|
-| A mapped CRAM read without bases keeps its CIGAR, NM and MD (5.x wrote it back as `0M`) | #1837 | b ⚑ | ported as a divergence, #298 |
+| A mapped CRAM read without bases keeps its CIGAR, NM and MD (5.x wrote it back as `0M`) | #1837 | b ⚑ | #298 took it; reverted to 5.0.0: 5.0.0 reads it back `0M`, no NM or MD |
 | CRAMs written readable by htsjdk 4.x (empty blocks RAW, not GZIP) | #1838 | b | |
 | A CRAM labelled 3.0 holds no 3.1 codecs (FAST profile); valid 3.0 from a default strategy | #1838, #1936 | b | |
 | Mate template lengths derived and stored as htslib does | #1843 | b | |
-| Unsigned `B` arrays keep their type through CRAM; bytes 0x80–0xFF in read names and tags kept | #1843, #1840 | b ⚑ | ported as a divergence, #298 |
+| Unsigned `B` arrays keep their type through CRAM; bytes 0x80–0xFF in read names and tags kept | #1843, #1840 | b ⚑ | #298 took it; reverted to 5.0.0: arrays signed, a `Z` tag char past 0x7F `?`. Read names past 0x7F not matched: see the last section |
 | CRAM NM counts every inserted base; bases past the reference end kept with NM and MD | #1850 | b | |
 | CRAM reading matches samtools for MD past the reference end, `cF`, unpaired PNEXT | #1850, #1887 | b | |
-| The CRAM writer keeps an unpaired read's pair/mate flags and PNEXT | #1887 | b ⚑ | ported as a divergence, #298 (not the STRICT check) |
-| The CRAM writer keeps an `RG` tag that names no `@RG` line | #1891 | b ⚑ | ported as a divergence, #298 (not the warning) |
+| The CRAM writer keeps an unpaired read's pair/mate flags and PNEXT | #1887 | b ⚑ | #298 took it; reverted to 5.0.0: 0x2, 0x8, 0x20, 0x40, RNEXT and PNEXT dropped |
+| The CRAM writer keeps an `RG` tag that names no `@RG` line | #1891 | b ⚑ | #298 took it; reverted to 5.0.0: dropped |
 | The CRAM writer takes an empty quality array as missing qualities | #1850 | b | |
-| The CRAM writer no longer crashes on a slice whose placed reads are all unmapped | #1855 | a | ported, #290: only the spans 5.0.0 threw on (the port wrote them negative); upstream's `max(end, start)` would move spans 5.0.0 writes |
+| The CRAM writer no longer crashes on a slice whose placed reads are all unmapped | #1855 | b | #290 took it; reverted to 5.0.0: refused with 5.0.0's `IllegalArgumentException: 99 > 0` (before #290 the port wrote a negative span) |
 | `@SQ` lines get an `M5` when a CRAM is written | #1855 | b | |
-| A CRAM with an EOF container partway through is read to its end | #1876 | b ⚑ | ported as a divergence, #298 |
-| CRAM quality scores with a byte-array HUFFMAN encoding can be read | #1854 | a | ported, #290 |
+| A CRAM with an EOF container partway through is read to its end | #1876 | b ⚑ | #298 took it; reverted to 5.0.0: the read ends at the first EOF container |
+| CRAM quality scores with a byte-array HUFFMAN encoding can be read | #1854 | b | #290 took it; reverted to 5.0.0: `Encoding not found: value type=BYTE_ARRAY, encoding id=HUFFMAN` |
 | CRAM iterators over one seekable stream no longer cut each other short | #1908 | a | no counterpart: each reader owns its bytes |
 | A CRAM opened by `Path` is read through a buffer (speed on NFS) | #1822 | a | not present: the stream reader fills 1 MiB at a time |
 | `ReferenceSource` keyed on the contig's name: one source serving CRAMs with `@SQ` in different orders | #1875 | b ⚑ | already 6.0.0's: the port's cache is keyed by name |
@@ -59,9 +70,9 @@ does, which is a divergence from the oracle in its own right (see the last secti
 | A CRAM reader on a stream that can't seek throws `IllegalStateException`, not NPE | #1791 | a | no counterpart: no query on a stream |
 | A failed CRAM reference lookup names the sequence and the files it needs | #1790, #1793 | b | message text |
 | CRAM's rANS tables no longer fill the heap (one cache per writer) | #1815 | a | no counterpart (Java heap) |
-| Multi-interval queries return every record when references are not in dictionary order | #1877 | b ⚑ | ported as a divergence, #294; gatk-rs's own copy in `reads.rs` follows in its bump |
+| Multi-interval queries return every record when references are not in dictionary order | #1877 | b ⚑ | #294 took it; reverted to 5.0.0: one cursor, the query ends early as in 5.0.0 |
 | `queryUnmapped()` on a CSI-indexed BAM no longer seeks into the header | #1809 | b | |
-| A read past 2^29 on a longer reference is refused by the BAI indexer, not a panic (5.0.0's `SAMException`, a 0-byte `.bai`); a read below it on such a reference binned by position | — | a | ported, #297: the port panicked in the writer, `build_bam_index` and the CRAM BAI |
+| A read past 2^29 on a longer reference is refused by the BAI indexer, not a panic (5.0.0's `SAMException`, a 0-byte `.bai`); a read below it on such a reference binned by position | — | a | ported, #297: the port panicked in the writer, `build_bam_index` and the CRAM BAI. This is 5.0.0's behaviour, not a 6.0.0 fix; `BamIndexer::process` lost its bin argument and returns 5.0.0's error, an API change only |
 | A BAM writer that can't build or write its index refuses later writes | #1809 | a | not present: 5.0.0 already fails the write, and the port has no later write |
 | A BAI/TBI metadata bin with the wrong chunk count suggests a CSI | #1821 | b | message text |
 | A sort-order check no longer fails because the caller changed a record it was given | #1844 | a | no counterpart (no asserting iterator) |
@@ -91,16 +102,16 @@ does, which is a divergence from the oracle in its own right (see the last secti
 
 | Fix | PR | Class | Port |
 |---|---|---|---|
-| The BCF writer keeps interior missing values, sizes FORMAT vectors and UTF-8 strings, writes String INFO whatever its comma count, accepts `Flag` with `Number`≠0, masks n_sample to 24 bits | #1828, #1873, #1892 | b ⚑ | interior missing values ported as a divergence, #295 (an Integer list with a null threw NPE); the rest unported |
-| A missing value inside a BCF vector no longer shifts the values after it; one at a 2.2 vector's end is missing, not padding | #1827, #1889 | b ⚑ | ported for BCF 2.1 as a divergence, #295; `0x81` as END_OF_VECTOR not ported (5.0.0 writes -127 so) |
+| The BCF writer keeps interior missing values, sizes FORMAT vectors and UTF-8 strings, writes String INFO whatever its comma count, accepts `Flag` with `Number`≠0, masks n_sample to 24 bits | #1828, #1873, #1892 | b ⚑ | #295 took the interior missing values; reverted to 5.0.0 in #322 (skipped, an Integer INFO list with one throws NPE); the rest unported |
+| A missing value inside a BCF vector no longer shifts the values after it; one at a 2.2 vector's end is missing, not padding | #1827, #1889 | b ⚑ | #295 took it for BCF 2.1; reverted to 5.0.0: dropped (`XI=11,.,13` reads `11,13`), AD cut there |
 | A BCF GT starting with END_OF_VECTOR reads as a sample without GT | #1894 | b | |
 | INFO values typed by their INFO line, FORMAT values by their FORMAT line | #1879 | b ⚑ | not ported: not in the approved list |
-| `getAttributeAs{Int,Double,IntList,DoubleList}` return the default for a missing value | #1849, #1899 | a | ported, #291: 5.0.0 threw `NumberFormatException` |
+| `getAttributeAs{Int,Double,IntList,DoubleList}` return the default for a missing value | #1849, #1899 | b | #291 took it; reverted to 5.0.0: `NumberFormatException` (gatk-rs `javascript_variant_filter` pins it) |
 | `getAttributeAsBoolean` returns the default for a missing value | #1899 | b | 5.0.0 returns `false` |
-| Spaces in INFO values are accepted | #1825 | a | ported, #291: a tab is still refused (a sites-only line's ninth column) |
+| Spaces in INFO values are accepted | #1825 | b | #291 took it; reverted to 5.0.0: refused |
 | A malformed genotype is a `TribbleException` naming the sample and key | #1849 | b | message text |
 | `VCFFileReader` opens VCF 3.2/3.3; a 3.x `FILTER=PASS` passes | #1826 | b | |
-| `smartMergeHeaders` promotes Integer/Float either order; keeps every contig when dictionaries differ | #1878 | b ⚑ | contigs ported as a divergence, #296 (the Integer/Float promotion is a 5.0.0 warning, not ported); gatk-rs's `multi_variant.rs` follows in its bump |
+| `smartMergeHeaders` promotes Integer/Float either order; keeps every contig when dictionaries differ | #1878 | b ⚑ | #296 took the contigs; reverted to 5.0.0: each keeps its own header's index, and the sorted view keeps one per index (gatk-rs `multi_variant_walker` pins it) |
 | `sameGenotype` ignoring phase tells polyploid genotypes apart | #1881 | b | |
 | `getStructuralVariantType()` is `DEL` for `SVTYPE=DEL:ME` | #1830 | b | |
 | `hasID()` false for a deserialized record without an ID | #1882 | c | |
@@ -137,7 +148,7 @@ does, which is a divergence from the oracle in its own right (see the last secti
 | `FastaSequenceIndexCreator` indexes blank lines and a last line without newline | #1848 | a | no counterpart (no index creator) |
 | A sequence longer than 2^30 bases without a dictionary no longer fails | #1848 | a | not present: `read_fasta` grows a `Vec` |
 | A gzipped (not bgzipped) FASTA with a `.fai` read sequentially | #1848 | a | no counterpart |
-| A FASTA whose first lines are `;` comments can be read and indexed | #1922 | a | ported, #292 |
+| A FASTA whose first lines are `;` comments can be read and indexed | #1922 | b | #292 took it; reverted to 5.0.0: `Expected > but saw chr(59)` |
 | An empty indexed FASTA with an empty `.fai` opens | #1871 | a | not present: the bug is in 6.0.0's own new check |
 | Opening an indexed FASTA checks it matches its `.fai` | #1745 | b | new refusal |
 | Concurrent indexed FASTA lookups; bgzipped lookups don't re-inflate | #1842 | a | not present |
@@ -167,38 +178,55 @@ Every class (b) row is one. When GATK and Picard pin htsjdk 6, each becomes a po
 goldens it moves get refrozen against the new oracle. Error and warning text counts as output here,
 because the oracle prints it.
 
-The ⚑ rows repair data loss or a crash on input GATK accepts. The maintainer chose to port the CRAM,
-BCF interior-missing, multi-interval query and contig-merge ones as **deliberate divergences from
-GATK 4.7.0.0 and Picard 3.5.0**: #294, #295, #296 and #298. Each suite row they move is checked as a
-listed divergence with its count, never refrozen. `#1879` (INFO typed by a FORMAT line sharing its
-ID) and the BCF String-INFO and `Flag` writer fixes stay unported.
+The ⚑ rows repair data loss or a crash on input GATK accepts. Four of them were once ported as
+deliberate divergences (#294, #295, #296, #298), and #290, #291 and #292 lifted three refusals.
+**They are not applied, by decision: htsjdk-rs is identical to htsjdk 5.0.0**, and a consumer that
+pinned a release with them got output GATK 4.7.0.0 and Picard 3.5.0 don't write (gatk-rs's
+`multi_variant_walker` and `javascript_variant_filter` tests broke on them). #322 put the BCF writer
+back and `fix/match-htsjdk-500` the rest. Each row they had lifted is compared against the oracle again:
 
-| Divergence | Inputs it changes | Upstream | htsjdk-rs | Rows lifted |
+| Fix not applied | Inputs it would change | Upstream | Taken in | Rows compared again |
 |---|---|---|---|---|
-| A mapped CRAM read without bases keeps CIGAR, NM, MD | CRAM with SEQ `*` on mapped reads | #1837 | #298 | `cram_read_features` `no-sequence` (1) |
-| Unsigned `B` arrays and bytes 0x80–0xFF kept in CRAM | CRAM with `B:C/S/I`, non-ASCII names or tags | #1843, #1840 | #298 | — |
-| Unpaired mate flags, PNEXT and orphan `RG` kept in CRAM | CRAM of htslib-style unpaired reads | #1887, #1891 | #298 | — |
-| A CRAM is read past a mid-file EOF container | CRAMs joined by `samtools cat` < 1.13 | #1876 | #298 | — |
-| An interior missing BCF value stays in place | BCF 2.1 with `1,.,3` or AD `5,.,7` | #1827, #1828, #1889 | #295 | `bcf2_conformance` `refuse-nullint` (1); picard-rs `bcf_tools` `refuse-nullint` × 6 steps, `bcf_partial` `late-missing/bcf` (1) |
-| Multi-interval queries keep a cursor per reference | Indexed BAM/CRAM with references out of `@SQ` order | #1877 | #294 | `query_conformance` `filter` rows 4, 6, 8 × 2 (6) |
-| Merged headers keep every contig | VCF inputs whose dictionaries differ | #1878 | #296 | gatk-rs `multi_variant_walker` `header` of `dictionaries-union` and `dictionaries-union-reversed` (2) |
+| A mapped CRAM read without bases keeps CIGAR, NM, MD | CRAM with SEQ `*` on mapped reads | #1837 | #298, reverted | `cram_read_features` `no-sequence`; `cram-data-loss` |
+| Unsigned `B` arrays and bytes 0x80–0xFF kept in CRAM | CRAM with `B:C/S/I`, non-ASCII tags | #1843, #1840 | #298, reverted | `cram-data-loss` (new) |
+| Unpaired mate flags, PNEXT and orphan `RG` kept in CRAM | CRAM of htslib-style unpaired reads | #1887, #1891 | #298, reverted | `cram-data-loss` (new) |
+| A CRAM is read past a mid-file EOF container | CRAMs joined by `samtools cat` < 1.13 | #1876 | #298, reverted | `cram-data-loss` (new) |
+| A byte-array HUFFMAN QS series is read | CRAM from other writers | #1854 | #290, reverted | `cram_encoding_factory` `BYTE_ARRAY/HUFFMAN` |
+| An all-unmapped placed slice spans its starts | CRAM of placed unmapped reads past 1 | #1855 | #290, reverted | unit test, from the 5.0.0 jars |
+| An interior missing BCF value stays in place | BCF 2.1 with `1,.,3` or AD `5,.,7` | #1827, #1828 | #295, reverted (writer #322) | `bcf2` `refuse-nullint`, `interior-missing` |
+| Multi-interval queries keep a cursor per reference | Indexed BAM/CRAM with references out of `@SQ` order | #1877 | #294, reverted | `query_conformance` `filter` rows 4, 6, 8 × 2 |
+| Merged headers keep every contig | VCF inputs whose dictionaries differ | #1878 | #296, reverted | `smart_merge_headers` `dictionaries-*` (new) |
+| A missing value gives the numeric accessors' default | `getAttributeAsInt` on `.`, `AsDouble` on any missing | #1849, #1899 | #291, reverted | `attribute_type` (12), `read_conformance` (1), `info-with-space` |
+| A space in INFO is read | VCF with `DESC=a b` | #1825 | #291, reverted | as above |
+| Leading `;` comments in a FASTA are skipped | FASTA starting with `;` | #1922 | #292, reverted | unit test |
 
-gatk-rs keeps its own copies of two of these paths, and its bump adopts both: the interval filter in
-`gatk-engine/src/reads.rs` and the contig drop in `gatk-tools/src/multi_variant.rs`. The bump PRs
-(gatk-rs#1527, picard-rs#485) list the rows they lift. A trailing `.` in a BCF 2.1 vector is
-padding, as in 6.0.0, so `AC=1,.` reads back as `AC=1`.
+gatk-rs keeps its own copies of two of these paths (the interval filter in
+`gatk-engine/src/reads.rs` and the contig drop in `gatk-tools/src/multi_variant.rs`); at 5.0.0's
+behaviour they need no change. The 6.0.0 bump PRs that adopted them (gatk-rs#1527, picard-rs#485)
+are superseded by this.
 
 ## Where htsjdk-rs already differs from 5.0.0
 
-The checks behind this table found four places where the port doesn't do what 5.0.0 does. Two of
-them are 6.0.0's behaviour already. None of them came from this triage's ports.
+These came from no upstream fix, and each is its own fix against the oracle. None is fixed yet:
 
-- **An empty BGZF block that isn't the last** (⚑ above). 5.0.0 stops there; the port reads on.
-- **`ReferenceSource` keyed on index** (⚑ above). 5.0.0 can return the wrong contig; the port can't.
-- **`@RG DT`**. 5.0.0 rewrites every DT it can parse as `yyyy-MM-dd'T'HH:mm:ssZ` in the JVM's
-  time zone (`2016-01-01` becomes `2016-01-01T00:00:00+0000` under UTC), so a re-encoded header differs.
-  The port copies DT as written, which is what 6.0.0 does (#1918).
+- **An empty BGZF block that isn't the last** (⚑ above). 5.0.0 stops there; the port reads on, as
+  6.0.0 does.
+- **`ReferenceSource` keyed on name** (⚑ above). 5.0.0, keyed on index, can return the wrong contig
+  to a source shared by CRAMs whose `@SQ` orders differ; the port can't, as in 6.0.0.
 - **An empty interior SAM field**. 5.0.0 reports it by stringency; the port refuses it at every
   stringency (`text_parse.rs`, `EmptyField`).
+- **A CRAM read name with a char past 0x7F.** 5.0.0's CRAM 3.1 name tokeniser writes each char's
+  low byte (`é` as 0xE9) and cannot read such a CRAM back: `BufferOverflowException`, because it
+  re-encodes the name in the JVM's default charset into a buffer sized by its UTF-8 length. The port
+  writes `?` and reads the name back lossily, as it did before #298.
+- **The compressor of a CRAM `B` array tag's block.** Written by the port, the block is rANS Nx16;
+  5.0.0 (measured locally on `cram-data-loss`'s `unsigned-arrays`) makes it GZIP. The contents are
+  the same, the bytes are not.
 
-Each would be its own fix against the oracle, not part of this upstream triage.
+Two of these are 6.0.0's behaviour, which by the decision above should go back to 5.0.0's: the empty
+BGZF block and the name-keyed `ReferenceSource`. Both stop a data loss, so whether to restore them
+is left open; they are not changed yet.
+
+Fixed since this triage was first written: `@RG DT` is rewritten in UTC as 5.0.0 does (#318), and
+`VcfHeader::sorted_lines` keeps one contig per index as 5.0.0's `TreeSet` does (`fix/match-htsjdk-500`), which a merge
+of differing dictionaries needs.
