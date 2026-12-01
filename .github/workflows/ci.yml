@@ -6,6 +6,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A new push to a PR cancels its older run. On main a running run finishes, and only the newest queued one waits.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -270,16 +275,16 @@ jobs:
             suites: "cram-slice-blocks cram-record-read cram-record-write cram-crai cram-negotiation"
           - group: oracle-backed
             index: "16/18"
-            slug: "cram-file-read-cram-container-cram-block-cram-rans-cram-rans-order1"
-            suites: "cram-file-read cram-container cram-block cram-rans cram-rans-order1"
+            slug: "cram-file-read-cram-data-loss-cram-container-cram-block-cram-rans"
+            suites: "cram-file-read cram-data-loss cram-container cram-block cram-rans"
           - group: oracle-backed
             index: "17/18"
-            slug: "cram-preservation-map-cram-substitution-matrix-cram-encoding-map-cram-tag-encoding-map-cram-slice-header"
-            suites: "cram-preservation-map cram-substitution-matrix cram-encoding-map cram-tag-encoding-map cram-slice-header"
+            slug: "cram-rans-order1-cram-preservation-map-cram-substitution-matrix-cram-encoding-map-cram-tag-encoding-map"
+            suites: "cram-rans-order1 cram-preservation-map cram-substitution-matrix cram-encoding-map cram-tag-encoding-map"
           - group: oracle-backed
             index: "18/18"
-            slug: "cram-read-features-cram-record-cigar-cram-restore-bases-mersenne-twister"
-            suites: "cram-read-features cram-record-cigar cram-restore-bases mersenne-twister"
+            slug: "cram-slice-header-cram-read-features-cram-record-cigar-cram-restore-bases-mersenne-twister"
+            suites: "cram-slice-header cram-read-features cram-record-cigar cram-restore-bases mersenne-twister"
     steps:
       - uses: actions/checkout@v7
 

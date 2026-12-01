@@ -56,9 +56,7 @@ pub fn read_fasta<R: Read>(source: R) -> Result<Vec<ReferenceSequence>, FastaErr
     for line in BufReader::new(source).lines() {
         let line = line?;
         // Blank lines between records are skipped by `skipNewlines`, not treated as data.
-        // htsjdk 6.0.0 #1922: `;` comment lines before the first header are skipped, where 5.0.0
-        // refused the file. After a header, a `;` line is still bases, as in 6.0.0.
-        if line.trim().is_empty() || (out.is_empty() && line.starts_with(';')) {
+        if line.trim().is_empty() {
             continue;
         }
         if let Some(header) = line.strip_prefix('>') {
@@ -107,19 +105,6 @@ mod tests {
         assert_eq!(seqs[1].index, 1);
     }
 
-    /// htsjdk 6.0.0 #1922: leading `;` comments are skipped; one after a header is bases.
-    #[test]
-    fn leading_semicolon_comments_are_skipped() {
-        let seqs = parse(";c\n;~k: v\n\n;\n>chr1 x\nACGT\n;C\n>chr2\nGGCC\n");
-        assert_eq!(seqs.len(), 2);
-        assert_eq!(seqs[0].bases, b"ACGT;C");
-        assert_eq!(seqs[1].bases, b"GGCC");
-        assert!(matches!(
-            read_fasta("ACGT\n".as_bytes()),
-            Err(FastaError::ExpectedHeader(b'A'))
-        ));
-    }
-
     /// Soft-masked regions survive as lowercase, because nothing in the read path folds case.
     #[test]
     fn bases_keep_their_case() {
@@ -146,6 +131,16 @@ mod tests {
         assert!(matches!(
             read_fasta(&b"ACGT\n"[..]),
             Err(FastaError::ExpectedHeader(b'A'))
+        ));
+    }
+
+    /// htsjdk 5.0.0 refuses a leading `;` comment (`Expected > but saw chr(59)`); 6.0.0's #1922
+    /// skips it, which this port does not take (docs/htsjdk-upstream.md).
+    #[test]
+    fn a_leading_semicolon_comment_is_a_format_error() {
+        assert!(matches!(
+            read_fasta(&b";c\n>chr1\nACGT\n"[..]),
+            Err(FastaError::ExpectedHeader(b';'))
         ));
     }
 
