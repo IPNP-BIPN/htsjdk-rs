@@ -286,7 +286,12 @@ impl Allele {
     /// For a no-call this is the empty string, not `.`, because a no-call carries no bases.
     /// `getBaseString` is the one that substitutes `.`, and the encoder does not use it.
     pub fn display_string(&self) -> String {
-        String::from_utf8_lossy(&self.bases).into_owned()
+        self.display_str().into_owned()
+    }
+
+    /// [`Self::display_string`], borrowed where the bases are UTF-8, which they always are.
+    pub fn display_str(&self) -> std::borrow::Cow<'_, str> {
+        String::from_utf8_lossy(&self.bases)
     }
 
     /// `getBaseString`: the segregating bases, with `.` substituted for a no-call.

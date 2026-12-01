@@ -2,7 +2,7 @@
 //! (`BamStreamReader` over `BgzfReader`), one fresh process per measurement so the high-water
 //! mark is the read's alone. `tools/benchmark/BamStreamBench.java` is htsjdk's side.
 //!
-//! Usage: bam-stream-bench whole|stream|ahead path
+//! Usage: bam-stream-bench whole|stream|into|ahead path
 
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
@@ -42,6 +42,18 @@ fn main() {
                 .unwrap()
                 .fold((0, 0), |t, r| tally(t, &r.unwrap()))
         }
+        // `stream` through `read_into`, one record's allocations reused for the next.
+        "into" => {
+            let file = BufReader::new(std::fs::File::open(&path).unwrap());
+            let mut reader = BamStreamReader::from_file(BgzfReader::new(file)).unwrap();
+            let mut record = BamRecord::default();
+            let mut t = (0, 0);
+            while let Some(read) = reader.read_into(&mut record) {
+                read.unwrap();
+                t = tally(t, &record);
+            }
+            t
+        }
         // `stream` with blocks inflated ahead on `BGZF_THREADS` threads (default 2).
         "ahead" => {
             let threads = std::env::var("BGZF_THREADS").map_or(2, |t| t.parse().unwrap());
@@ -50,7 +62,7 @@ fn main() {
                 .unwrap()
                 .fold((0, 0), |t, r| tally(t, &r.unwrap()))
         }
-        _ => panic!("mode is whole, stream or ahead"),
+        _ => panic!("mode is whole, stream, into or ahead"),
     };
     let seconds = start.elapsed().as_secs_f64();
     let mut usage = bench_usage::Usage::default();
