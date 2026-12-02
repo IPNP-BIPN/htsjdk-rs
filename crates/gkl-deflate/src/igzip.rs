@@ -80,15 +80,22 @@ const MIN_REPEAT_LEN: usize = 4 * 1024;
 
 /// Compress `data` exactly as `IntelDeflater` does at Java level `level`, which is 1 or 2.
 pub fn deflate(data: &[u8], level: usize) -> Vec<u8> {
-    assert!(
-        level == 1 || level == 2,
-        "igzip levels are 1 and 2, got {level}"
-    );
-    assert!(
-        u32::try_from(data.len()).is_ok(),
-        "ISA-L counts input in 32 bits"
-    );
     deflate_for_stream_at(data, level, None)
+}
+
+/// A stream's allocations, kept between blocks so that a thread deflating block after block
+/// neither allocates nor faults in fresh pages. Each stream clears them first, so the bytes are a
+/// new stream's.
+#[derive(Default)]
+pub(crate) struct Buffers {
+    table: Option<Box<[u16; 1 << 16]>>,
+    mem: Vec<u8>,
+    icf: Vec<u32>,
+}
+
+/// [`deflate`] into `out`, replacing its contents, through `buffers`.
+pub(crate) fn deflate_into(data: &[u8], level: usize, buffers: &mut Buffers, out: &mut Vec<u8>) {
+    deflate_at(data, level, None, buffers, out);
 }
 
 /// [`deflate`] as GKL would answer with its `isal_zstream` at `stream_addr`, which picks the bucket
@@ -98,13 +105,45 @@ pub(crate) fn deflate_for_stream_at(
     level: usize,
     stream_addr: Option<u64>,
 ) -> Vec<u8> {
-    let mut stream = Stream::new(data, level, stream_addr);
+    let mut out = Vec::new();
+    deflate_at(data, level, stream_addr, &mut Buffers::default(), &mut out);
+    out
+}
+
+fn deflate_at(
+    data: &[u8],
+    level: usize,
+    stream_addr: Option<u64>,
+    buffers: &mut Buffers,
+    out: &mut Vec<u8>,
+) {
+    assert!(
+        level == 1 || level == 2,
+        "igzip levels are 1 and 2, got {level}"
+    );
+    assert!(
+        u32::try_from(data.len()).is_ok(),
+        "ISA-L counts input in 32 bits"
+    );
+    let mut stream = Stream::new(data, level, stream_addr, buffers);
+    out.clear();
     if stream.run() {
-        stream.mem.truncate(stream.next_out);
-        stream.mem
+        out.extend_from_slice(&stream.mem[..stream.next_out]);
     } else {
-        stored_blocks(data)
+        out.extend_from_slice(&stored_blocks(data));
     }
+    *buffers = Buffers {
+        table: Some(stream.table),
+        mem: stream.mem,
+        icf: stream.icf,
+    };
+}
+
+/// `v` as `len` zeros, in its own allocation.
+fn zeroed<T: Copy + Default>(mut v: Vec<T>, len: usize) -> Vec<T> {
+    v.clear();
+    v.resize(len, T::default());
+    v
 }
 
 /// `isal_deflate_stateless`'s fallback when the compressed stream does not fit in the stored
@@ -206,8 +245,10 @@ struct Stream<'a> {
     block_end: u64,
     has_hist: bool,
     hash_mask: u64,
-    /// The hash table, plus one slot past the mask for the bucket GKL derives from a pointer.
-    table: Vec<u16>,
+    /// The hash table, plus one slot past the mask for the bucket GKL derives from a pointer, in
+    /// an allocation of every `u16` index so that no lookup is bounds-checked; only the slots up
+    /// to that one are cleared, and no others are read.
+    table: Box<[u16; 1 << 16]>,
     /// That bucket: the slot past the mask, or the real one for a known stream address.
     pointer_bucket: u64,
 
@@ -233,27 +274,10 @@ struct Stream<'a> {
 
 /// `_mm_crc32_u32(0, data)`: CRC-32C of four bytes from zero, without the final inversion. This
 /// is the SSE4.2 instruction the kernels hash with, and the one thing decision 0033 says they
-/// cannot do without.
+/// cannot do without; the instruction where the CPU has one.
+#[inline]
 fn crc32c(data: u64) -> u64 {
-    static TABLES: std::sync::OnceLock<[[u32; 256]; 4]> = std::sync::OnceLock::new();
-    let t = TABLES.get_or_init(|| {
-        let mut t = [[0u32; 256]; 4];
-        for (i, slot) in t[0].iter_mut().enumerate() {
-            *slot = (0..8).fold(i as u32, |c, _| (c >> 1) ^ (0x82f6_3b78 * (c & 1)));
-        }
-        for k in 1..4 {
-            let (done, rest) = t.split_at_mut(k);
-            for (slot, &prev) in rest[0].iter_mut().zip(&done[k - 1]) {
-                *slot = (prev >> 8) ^ done[0][(prev & 0xff) as usize];
-            }
-        }
-        t
-    });
-    let w = data as u32;
-    (t[3][(w & 0xff) as usize]
-        ^ t[2][((w >> 8) & 0xff) as usize]
-        ^ t[1][((w >> 16) & 0xff) as usize]
-        ^ t[0][(w >> 24) as usize]) as u64
+    crate::deflate::crc32c_u32(data as u32) as u64
 }
 
 /// `get_dist_icf_code` on `d`, which is the distance minus one: the symbol in bits 10..19 and the
@@ -271,7 +295,7 @@ fn dist_icf_code(d: u64) -> u32 {
 }
 
 impl<'a> Stream<'a> {
-    fn new(data: &'a [u8], level: usize, stream_addr: Option<u64>) -> Self {
+    fn new(data: &'a [u8], level: usize, stream_addr: Option<u64>, buffers: &mut Buffers) -> Self {
         let n = data.len() as u64;
         let stored_len = if n == 0 { 5 } else { 5 * n.div_ceil(65535) + n };
         let mut hash_mask = if level == 2 { 32767 } else { 8191 };
@@ -289,10 +313,17 @@ impl<'a> Stream<'a> {
             block_end: 0,
             has_hist: false,
             hash_mask,
-            table: vec![0; hash_mask as usize + 2],
+            table: {
+                let mut table = buffers
+                    .table
+                    .take()
+                    .unwrap_or_else(|| vec![0u16; 1 << 16].into_boxed_slice().try_into().unwrap());
+                table[..hash_mask as usize + 2].fill(0);
+                table
+            },
             // `shr tmp2, 16; compute_hash hash2, tmp2`, with `tmp2` still `rcx`, the stream.
             pointer_bucket: stream_addr.map_or(hash_mask + 1, |a| crc32c(a >> 16) & hash_mask),
-            mem: vec![0; hdr_at + MAX_HDR_SIZE + 16],
+            mem: zeroed(std::mem::take(&mut buffers.mem), hdr_at + MAX_HDR_SIZE + 16),
             hdr_at,
             next_out: 0,
             avail_out: stored_len,
@@ -305,7 +336,10 @@ impl<'a> Stream<'a> {
             },
             count: 0,
             has_eob_hdr: false,
-            icf: vec![0; ICF_BUF_BYTES as usize / 4 + 64],
+            icf: zeroed(
+                std::mem::take(&mut buffers.icf),
+                ICF_BUF_BYTES as usize / 4 + 64,
+            ),
             icf_next: 0,
             icf_avail_out: 0,
             ll_hist: [0; 513],
@@ -322,9 +356,15 @@ impl<'a> Stream<'a> {
 
     /// An unaligned little-endian load of `N` bytes. The kernels never read past the input in a
     /// stateless call; the zero padding only keeps a mistake here from being a panic.
+    #[inline]
     fn load<const N: usize>(&self, i: i64) -> u128 {
         debug_assert!(i >= 0);
         let i = i as usize;
+        if N == 16 {
+            if let Some(s) = self.data.get(i..i + 16) {
+                return u128::from_le_bytes(s.try_into().unwrap());
+            }
+        }
         let mut b = [0u8; 16];
         if let Some(s) = self.data.get(i..(i + N).min(self.data.len())) {
             b[..s.len()].copy_from_slice(s);
@@ -332,8 +372,12 @@ impl<'a> Stream<'a> {
         u128::from_le_bytes(b)
     }
 
+    #[inline]
     fn ld64(&self, i: i64) -> u64 {
-        self.load::<8>(i) as u64
+        match self.data.get(i as usize..i as usize + 8) {
+            Some(s) => u64::from_le_bytes(s.try_into().unwrap()),
+            None => self.load::<8>(i) as u64,
+        }
     }
 
     /// How many bytes from `start` match the bytes `dist` back, up to `max`, knowing the first
@@ -358,7 +402,7 @@ impl<'a> Stream<'a> {
     }
 
     fn set(&mut self, bucket: u64, pos: i64) {
-        self.table[bucket as usize] = pos as u16;
+        self.table[bucket as u16 as usize] = pos as u16;
     }
 
     fn emit(&mut self, mo: &mut u64, token: u32) {
@@ -511,7 +555,7 @@ impl<'a> Stream<'a> {
             Loop2,
             LenDistLitHuffman,
             LenDistHuffman,
-            WriteLitBits,
+            Skip,
             CompareLoop,
             CompareLoop2,
             DoEmit,
@@ -535,7 +579,7 @@ impl<'a> Stream<'a> {
         let (mut hash, mut hash2) = (0u64, 0u64);
         let (mut d1, mut d2) = (0u64, 0u64);
         let (mut len, mut len2) = (0u64, 0u64);
-        let (mut lit_code, mut lit_code2) = (0u32, 0u32);
+        let mut lit_code = 0u32;
 
         let mut at = if file_length <= f_i {
             L::InputEnd
@@ -551,114 +595,122 @@ impl<'a> Stream<'a> {
             }
         };
 
-        loop {
-            at = match at {
-                L::Loop2 => {
-                    if mo > m_out_end {
-                        L::OutputEnd
-                    } else {
-                        let p = f_i;
-                        d1 = ((p - 1) as u16).wrapping_sub(self.table[hash as usize]) as u64
-                            & DIST_MASK;
-                        self.set(hash, p);
-                        f_i = p + 1;
-                        let tmp2 = curr_data;
-                        curr_data >>= 16;
-                        hash = crc32c(curr_data) & mask;
-                        d2 = (p as u16).wrapping_sub(self.table[hash2 as usize]) as u64 & DIST_MASK;
-                        self.set(hash2, p + 1);
-                        hash2 = crc32c(tmp2 >> 24) & mask;
-                        let first = xdata as u64;
-                        curr_data = first;
-                        xdata >>= 8;
-                        let x1 = first ^ self.ld64(p - d1 as i64 - 1);
-                        let x2 = (xdata as u64) ^ self.ld64(p - d2 as i64);
-                        if x1 == 0 {
-                            L::CompareLoop
-                        } else if x2 == 0 {
-                            L::CompareLoop2
-                        } else {
-                            lit_code = (curr_data & 0xff) as u32;
-                            curr_data >>= 8;
-                            if x1 as u32 == 0 {
-                                len = (x1.trailing_zeros() / 8) as u64;
-                                L::LenDistHuffman
-                            } else {
-                                xdata >>= 8;
-                                self.ll_hist[lit_code as usize] += 1;
-                                lit_code2 = (curr_data & 0xff) as u32;
-                                if x2 as u32 != 0 {
-                                    L::WriteLitBits
-                                } else {
-                                    len2 = (x2.trailing_zeros() / 8) as u64;
-                                    L::LenDistLitHuffman
-                                }
-                            }
-                        }
-                    }
-                }
-                L::LenDistLitHuffman => {
-                    // A literal at f_i - 1, then a match of len2 at f_i, d2 back.
-                    self.icf[(mo / 4) as usize] = lit_code | LIT;
-                    let dcode = dist_icf_code(d2);
-                    let k = f_i + 1;
-                    f_i += len2 as i64;
-                    let token = dcode + 254 + len2 as u32;
-                    if f_i > file_length {
-                        self.set(hash, k);
-                        self.set(hash2, k + 1);
-                    } else {
-                        skip_match = f_i + SKIP_SIZE_BASE;
-                        skip_level -= len2 as i64;
-                        xdata = self.load::<16>(f_i);
-                        let next = self.ld64(f_i);
-                        let hash3 = crc32c(curr_data >> 24) & mask;
-                        curr_data = next;
-                        self.set(hash, k);
-                        hash = crc32c(curr_data);
-                        self.set(hash2, k + 1);
-                        hash2 = crc32c(next >> 8);
-                        self.set(hash3, k + 2);
-                    }
-                    self.ll_hist[(len2 + 254) as usize] += 1;
-                    self.icf[(mo / 4) as usize + 1] = token;
-                    mo += 8;
-                    self.d_hist[((token >> 10) & 0x1f) as usize] += 1;
-                    if f_i > file_length {
-                        L::InputEnd
-                    } else {
-                        hash &= mask;
-                        hash2 &= mask;
-                        L::Loop2
-                    }
-                }
-                L::LenDistHuffman => {
-                    // A match of len at f_i - 1, d1 back.
-                    f_i -= 1;
-                    let k = f_i + 2;
-                    let mut dcode = dist_icf_code(d1);
-                    f_i += len as i64;
-                    dcode |= len as u32 + 254;
-                    if f_i <= file_length {
-                        skip_match = f_i + SKIP_SIZE_BASE;
-                        skip_level -= len as i64;
-                        xdata = self.load::<16>(f_i);
-                        curr_data = self.ld64(f_i);
-                    }
+        // A literal at f_i - 1, then a match of len2 at f_i, d2 back; true when the input ran out.
+        macro_rules! len_dist_lit_huffman {
+            () => {{
+                self.icf[(mo / 4) as usize] = lit_code | LIT;
+                let dcode = dist_icf_code(d2);
+                let k = f_i + 1;
+                f_i += len2 as i64;
+                let token = dcode + 254 + len2 as u32;
+                if f_i > file_length {
                     self.set(hash, k);
                     self.set(hash2, k + 1);
-                    self.ll_hist[(len + 254) as usize] += 1;
-                    self.emit(&mut mo, dcode);
-                    self.d_hist[((dcode >> 10) & 0x1f) as usize] += 1;
-                    if f_i > file_length {
-                        L::InputEnd
-                    } else {
-                        hash = crc32c(curr_data) & mask;
-                        hash2 = crc32c(curr_data >> 8) & mask;
-                        L::Loop2
-                    }
+                } else {
+                    skip_match = f_i + SKIP_SIZE_BASE;
+                    skip_level -= len2 as i64;
+                    xdata = self.load::<16>(f_i);
+                    let next = self.ld64(f_i);
+                    let hash3 = crc32c(curr_data >> 24) & mask;
+                    curr_data = next;
+                    self.set(hash, k);
+                    hash = crc32c(curr_data);
+                    self.set(hash2, k + 1);
+                    hash2 = crc32c(next >> 8);
+                    self.set(hash3, k + 2);
                 }
-                L::WriteLitBits => {
+                self.ll_hist[(len2 + 254) as usize] += 1;
+                self.icf[(mo / 4) as usize + 1] = token;
+                mo += 8;
+                self.d_hist[((token >> 10) & 0x1f) as usize] += 1;
+                if f_i > file_length {
+                    true
+                } else {
+                    hash &= mask;
+                    hash2 &= mask;
+                    false
+                }
+            }};
+        }
+        // A match of len at f_i - 1, d1 back; true when the input ran out.
+        macro_rules! len_dist_huffman {
+            () => {{
+                f_i -= 1;
+                let k = f_i + 2;
+                let mut dcode = dist_icf_code(d1);
+                f_i += len as i64;
+                dcode |= len as u32 + 254;
+                if f_i <= file_length {
+                    skip_match = f_i + SKIP_SIZE_BASE;
+                    skip_level -= len as i64;
+                    xdata = self.load::<16>(f_i);
+                    curr_data = self.ld64(f_i);
+                }
+                self.set(hash, k);
+                self.set(hash2, k + 1);
+                self.ll_hist[(len + 254) as usize] += 1;
+                self.emit(&mut mo, dcode);
+                self.d_hist[((dcode >> 10) & 0x1f) as usize] += 1;
+                if f_i > file_length {
+                    true
+                } else {
+                    hash = crc32c(curr_data) & mask;
+                    hash2 = crc32c(curr_data >> 8) & mask;
+                    false
+                }
+            }};
+        }
+
+        loop {
+            at = match at {
+                // The hot path loops here without going back through the dispatch: two
+                // literals, or a short match, then the next step.
+                L::Loop2 => loop {
+                    if mo > m_out_end {
+                        break L::OutputEnd;
+                    }
+                    let p = f_i;
+                    d1 = ((p - 1) as u16).wrapping_sub(self.table[hash as u16 as usize]) as u64
+                        & DIST_MASK;
+                    self.set(hash, p);
+                    f_i = p + 1;
+                    let tmp2 = curr_data;
+                    curr_data >>= 16;
+                    hash = crc32c(curr_data) & mask;
+                    d2 = (p as u16).wrapping_sub(self.table[hash2 as u16 as usize]) as u64
+                        & DIST_MASK;
+                    self.set(hash2, p + 1);
+                    hash2 = crc32c(tmp2 >> 24) & mask;
+                    let first = xdata as u64;
+                    curr_data = first;
+                    xdata >>= 8;
+                    let x1 = first ^ self.ld64(p - d1 as i64 - 1);
+                    let x2 = (xdata as u64) ^ self.ld64(p - d2 as i64);
+                    if x1 == 0 {
+                        break L::CompareLoop;
+                    }
+                    if x2 == 0 {
+                        break L::CompareLoop2;
+                    }
+                    lit_code = (curr_data & 0xff) as u32;
+                    curr_data >>= 8;
+                    if x1 as u32 == 0 {
+                        len = (x1.trailing_zeros() / 8) as u64;
+                        if len_dist_huffman!() {
+                            break L::InputEnd;
+                        }
+                        continue;
+                    }
+                    xdata >>= 8;
+                    self.ll_hist[lit_code as usize] += 1;
+                    let lit_code2 = (curr_data & 0xff) as u32;
+                    if x2 as u32 == 0 {
+                        len2 = (x2.trailing_zeros() / 8) as u64;
+                        if len_dist_lit_huffman!() {
+                            break L::InputEnd;
+                        }
+                        continue;
+                    }
                     // Literals at f_i - 1 and f_i, one token.
                     curr_data = xdata as u64;
                     f_i += 1;
@@ -666,62 +718,76 @@ impl<'a> Stream<'a> {
                     let pair = lit_code + (lit_code2 << 10) + (31 << 10);
                     self.emit(&mut mo, pair);
                     if f_i > file_length {
+                        break L::InputEnd;
+                    }
+                    xdata = self.load::<16>(f_i);
+                    if f_i <= skip_match {
+                        continue;
+                    }
+                    break L::Skip;
+                },
+                L::LenDistLitHuffman => {
+                    if len_dist_lit_huffman!() {
                         L::InputEnd
                     } else {
-                        xdata = self.load::<16>(f_i);
-                        if f_i <= skip_match {
-                            L::Loop2
-                        } else {
-                            // Two kilobytes without a match: skip ahead blind, further each time.
-                            let mut rcx = (skip_level + 1).clamp(0, MAX_SKIP_LEVEL);
-                            skip_match = if rcx > 63 { 0 } else { SKIP_SIZE_BASE >> rcx };
-                            skip_level = rcx;
-                            rcx = (rcx - SKIP_START).max(0);
-                            let mut skip_count = (SKIP_RATE * rcx + SKIP_BASE) & -SKIP_BASE;
-                            let room = (m_out_end + 4 - mo) >> 1;
-                            let short =
-                                (room as i64) < skip_count || slop + file_length - f_i < skip_count;
-                            if short {
-                                loop {
-                                    let a = self.byte(f_i);
-                                    let b = self.byte(f_i + 1);
-                                    self.ll_hist[a as usize] += 1;
-                                    self.ll_hist[b as usize] += 1;
-                                    self.emit(&mut mo, a + (b << 10) + (31 << 10));
-                                    f_i += 2;
-                                    if mo > m_out_end {
-                                        break L::OutputEnd;
-                                    }
-                                    if file_length <= f_i {
-                                        break L::InputEnd;
-                                    }
-                                }
-                            } else {
-                                loop {
-                                    for k in 0..4 {
-                                        let a = self.byte(f_i + 2 * k);
-                                        let b = self.byte(f_i + 2 * k + 1);
-                                        self.ll_hist[a as usize] += 1;
-                                        self.ll_hist[b as usize] += 1;
-                                        self.emit(&mut mo, a + (b << 10) + (31 << 10));
-                                    }
-                                    f_i += 8;
-                                    skip_count -= 8;
-                                    if skip_count <= 0 {
-                                        break;
-                                    }
-                                }
-                                if file_length <= f_i {
-                                    L::InputEnd
-                                } else {
-                                    // The hashes are not recomputed: the next step looks up the
-                                    // buckets of the bytes before the skip, as the kernel does.
-                                    curr_data = self.ld64(f_i);
-                                    xdata = self.load::<16>(f_i);
-                                    skip_match += f_i;
-                                    L::Loop2
-                                }
+                        L::Loop2
+                    }
+                }
+                L::LenDistHuffman => {
+                    if len_dist_huffman!() {
+                        L::InputEnd
+                    } else {
+                        L::Loop2
+                    }
+                }
+                L::Skip => {
+                    // Two kilobytes without a match: skip ahead blind, further each time.
+                    let mut rcx = (skip_level + 1).clamp(0, MAX_SKIP_LEVEL);
+                    skip_match = if rcx > 63 { 0 } else { SKIP_SIZE_BASE >> rcx };
+                    skip_level = rcx;
+                    rcx = (rcx - SKIP_START).max(0);
+                    let mut skip_count = (SKIP_RATE * rcx + SKIP_BASE) & -SKIP_BASE;
+                    let room = (m_out_end + 4 - mo) >> 1;
+                    let short = (room as i64) < skip_count || slop + file_length - f_i < skip_count;
+                    if short {
+                        loop {
+                            let a = self.byte(f_i);
+                            let b = self.byte(f_i + 1);
+                            self.ll_hist[a as usize] += 1;
+                            self.ll_hist[b as usize] += 1;
+                            self.emit(&mut mo, a + (b << 10) + (31 << 10));
+                            f_i += 2;
+                            if mo > m_out_end {
+                                break L::OutputEnd;
                             }
+                            if file_length <= f_i {
+                                break L::InputEnd;
+                            }
+                        }
+                    } else {
+                        loop {
+                            for k in 0..4 {
+                                let a = self.byte(f_i + 2 * k);
+                                let b = self.byte(f_i + 2 * k + 1);
+                                self.ll_hist[a as usize] += 1;
+                                self.ll_hist[b as usize] += 1;
+                                self.emit(&mut mo, a + (b << 10) + (31 << 10));
+                            }
+                            f_i += 8;
+                            skip_count -= 8;
+                            if skip_count <= 0 {
+                                break;
+                            }
+                        }
+                        if file_length <= f_i {
+                            L::InputEnd
+                        } else {
+                            // The hashes are not recomputed: the next step looks up the
+                            // buckets of the bytes before the skip, as the kernel does.
+                            curr_data = self.ld64(f_i);
+                            xdata = self.load::<16>(f_i);
+                            skip_match += f_i;
+                            L::Loop2
                         }
                     }
                 }
@@ -876,7 +942,7 @@ impl<'a> Stream<'a> {
                         break;
                     }
                     let h = crc32c(self.ld64(f_i)) & mask;
-                    let seen = self.table[h as usize] as i64;
+                    let seen = self.table[h as u16 as usize] as i64;
                     self.set(h, f_i);
                     let dist = ((f_i - seen) as u32 & 0xffff) as u64;
                     if dist.wrapping_sub(1) as u32 >= DIST_MASK as u32 {

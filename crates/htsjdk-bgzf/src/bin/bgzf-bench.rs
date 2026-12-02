@@ -11,8 +11,13 @@
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+// CPU and peak RSS per op, shared by every bench binary.
+#[path = "../../../../tools/benchmark/bench_usage.rs"]
+mod bench_usage;
+
 use std::io::Write;
 
+use bench_usage::Usage;
 use htsjdk_bgzf::{decompress_all, BgzfWriter};
 use md5::{Digest, Md5};
 
@@ -66,16 +71,20 @@ fn main() {
         for level in [1u32, 5, 6, 9] {
             // One untimed run each way, so both sides pay their warm-up before the clock starts.
             let framed = deflate(&input, level);
+            let mut usage = Usage::default();
             for run in 0..reps {
+                let began = Usage::begin();
                 let start = std::time::Instant::now();
                 let framed = deflate(&input, level);
                 let seconds = start.elapsed().as_secs_f64();
+                usage.end(began);
                 println!(
                     "rust_deflate_{name}_level{level}_run{run}_mbps={:.2}",
                     megabytes as f64 / seconds
                 );
                 std::hint::black_box(framed);
             }
+            usage.print(&format!("deflate_{name}_level{level}"), reps);
             println!(
                 "rust_deflate_{name}_level{level}_bytes={} md5={}",
                 framed.len(),
@@ -83,16 +92,20 @@ fn main() {
             );
 
             let _ = decompress_all(&framed).expect("the port reads what it wrote");
+            let mut usage = Usage::default();
             for run in 0..reps {
+                let began = Usage::begin();
                 let start = std::time::Instant::now();
                 let back = decompress_all(&framed).expect("the port reads what it wrote");
                 let seconds = start.elapsed().as_secs_f64();
+                usage.end(began);
                 assert_eq!(back.len(), input.len(), "round trip lost bytes");
                 println!(
                     "rust_inflate_{name}_level{level}_run{run}_mbps={:.2}",
                     megabytes as f64 / seconds
                 );
             }
+            usage.print(&format!("inflate_{name}_level{level}"), reps);
         }
     }
 }

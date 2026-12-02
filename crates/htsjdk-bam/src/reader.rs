@@ -47,6 +47,10 @@ pub struct BamReader<'a> {
     data: &'a [u8],
     pos: usize,
     pub header: BamHeader,
+    /// Set by [`BamReader::with_empty_blocks`]: how many records 5.0.0 hands out before it stops,
+    /// and the error it then throws, if it throws one.
+    stop: Option<(usize, Option<ReadError>)>,
+    yielded: usize,
 }
 
 impl<'a> BamReader<'a> {
@@ -111,7 +115,104 @@ impl<'a> BamReader<'a> {
                 binary_sequences,
                 raw_text,
             },
+            stop: None,
+            yielded: 0,
         })
+    }
+
+    /// [`BamReader::new`], reading the way htsjdk 5.0.0's `SamReader` reads a BAM file whose
+    /// BGZF stream has empty blocks before its end; `runs` is
+    /// [`htsjdk_bgzf::empty_block_runs`] of the compressed file `data` was inflated from.
+    ///
+    /// 5.0.0 reads each header and record field with its own `read` call (see
+    /// [`htsjdk_bgzf::EmptyBlocks`]). So an empty block inside a field is invisible, two in a row
+    /// inside one end it early, and one where a call starts ends it there. Where a record's
+    /// length is read that ends the records silently; anywhere else it is a premature EOF, and
+    /// the iterator, which reads a record ahead, throws it without handing out the record
+    /// before. The seek to the first record reads past one empty block there, and refuses two
+    /// unless they end the file.
+    pub fn with_empty_blocks(
+        data: &'a [u8],
+        runs: &[htsjdk_bgzf::EmptyBlocks],
+    ) -> Result<Self, ReadError> {
+        // A call reading [from, to) gets -1 from 5.0.0.
+        let fails = |from: usize, to: usize| htsjdk_bgzf::read_fully_ends_early(runs, from, to);
+        let eof = |from: usize, to: usize| ReadError::Truncated {
+            need: to,
+            have: from,
+        };
+        let int_at = |p: usize| {
+            data.get(p..p + 4)
+                .map_or(0, |b| i32::from_le_bytes(b.try_into().unwrap()))
+        };
+
+        // `BAMFileReader.readHeader`'s calls, in order.
+        let text_len = int_at(4).max(0) as usize;
+        let mut calls = vec![(0, 4), (4, 8), (8, 8 + text_len)];
+        let mut p = 8 + text_len;
+        calls.push((p, p + 4));
+        let n_ref = int_at(p).max(0);
+        p += 4;
+        for _ in 0..n_ref {
+            let n = int_at(p).max(1) as usize;
+            calls.extend([(p, p + 4), (p + 4, p + 3 + n), (p + 3 + n, p + 4 + n)]);
+            calls.push((p + 4 + n, p + 8 + n));
+            p += 8 + n;
+            if p > data.len() {
+                break;
+            }
+        }
+        if let Some(&(from, to)) = calls.iter().find(|&&(from, to)| fails(from, to)) {
+            return Err(eof(from, to));
+        }
+        let mut reader = Self::new(data)?;
+        let start = reader.pos;
+
+        // `seek(mFirstRecordPointer)`: past one empty block, and two only into the end of file.
+        if let Some(run) = runs.iter().find(|r| r.offset == start) {
+            if run.count >= 2 {
+                reader.stop = Some((
+                    0,
+                    (!(run.last && run.count <= 3)).then(|| eof(start, start + 4)),
+                ));
+                return Ok(reader);
+            }
+        }
+        let fails_after_seek = |from: usize, to: usize| {
+            if from == start {
+                runs.iter()
+                    .any(|r| r.offset > from && r.offset < to && r.count >= 2)
+            } else {
+                fails(from, to)
+            }
+        };
+
+        const FIELDS: [usize; 12] = [4, 8, 12, 13, 14, 16, 18, 20, 24, 28, 32, 36];
+        let mut at = start;
+        let mut records = 0usize;
+        while at < data.len() {
+            if fails_after_seek(at, at + 4) {
+                reader.stop = Some((records, None));
+                break;
+            }
+            let end = at + 4 + int_at(at).max(0) as usize;
+            let mut from = at + 4;
+            let mut failed = None;
+            for to in FIELDS[1..].iter().map(|f| at + f).chain([end]) {
+                if fails_after_seek(from, to) {
+                    failed = Some(eof(from, to));
+                    break;
+                }
+                from = to;
+            }
+            if failed.is_some() {
+                reader.stop = Some((records.saturating_sub(1), failed));
+                break;
+            }
+            at = end;
+            records += 1;
+        }
+        Ok(reader)
     }
 
     /// Byte offset where the records begin.
@@ -124,6 +225,12 @@ impl Iterator for BamReader<'_> {
     type Item = Result<BamRecord, ReadError>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        if let Some((visible, error)) = &mut self.stop {
+            if self.yielded >= *visible {
+                self.pos = self.data.len();
+                return error.take().map(Err);
+            }
+        }
         if self.pos >= self.data.len() {
             return None;
         }
@@ -131,12 +238,213 @@ impl Iterator for BamReader<'_> {
             Ok(None) => None,
             Ok(Some((record, used))) => {
                 self.pos += used;
+                self.yielded += 1;
                 Some(Ok(record))
             }
             Err(e) => {
                 // Stop rather than spin on the same bad bytes.
                 self.pos = self.data.len();
                 Some(Err(ReadError::Record(e)))
+            }
+        }
+    }
+}
+
+/// A failure of [`BamStreamReader`]: the input itself, or what [`BamReader`] would report.
+#[derive(Debug)]
+pub enum BamStreamError {
+    Io(std::io::Error),
+    Read(ReadError),
+}
+
+impl From<std::io::Error> for BamStreamError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// [`BamReader`] over a decompressed stream rather than a whole file in memory: the header,
+/// then one record at a time, decoded as [`BamReader`] decodes them, so that only the header,
+/// the current record and the one after it are held.
+///
+/// Wrap a `.bam` in `htsjdk_bgzf::BgzfReader`, or open a file with
+/// [`BamStreamReader::from_file`]. Each header and record field is read as `BAMFileReader` and
+/// `BAMRecordCodec` read it, one `BinaryCodec.readBytes` each, and the iterator decodes a record
+/// ahead, as `BAMFileIterator` does, so where 5.0.0 meets an empty BGZF block the records end, or
+/// fail, where its do (suite `bam-empty-block`).
+#[derive(Debug)]
+pub struct BamStreamReader<R> {
+    pub(crate) input: R,
+    /// The record being read.
+    buf: Vec<u8>,
+    /// The record after the one handed out, once the first is read.
+    ahead: Option<Option<Result<BamRecord, BamStreamError>>>,
+    failed: bool,
+    pub header: BamHeader,
+}
+
+/// The fields of a record after its length, as `BAMRecordCodec.decode` reads them: the offsets
+/// where each read ends, from the record's first byte.
+const RECORD_FIELDS: [usize; 11] = [8, 12, 13, 14, 16, 18, 20, 24, 28, 32, 36];
+
+impl<R: std::io::BufRead> BamStreamReader<R> {
+    /// `BAMFileReader.readHeader`, refusing what [`BamReader::new`] refuses.
+    pub fn new(mut input: R) -> Result<Self, BamStreamError> {
+        let mut buf = Vec::new();
+        let int = |buf: &[u8], at: usize| {
+            buf.get(at..at + 4)
+                .map_or(0, |b| i32::from_le_bytes(b.try_into().unwrap()))
+        };
+        // `BAMFileReader.readHeader`'s reads, in order; a short one leaves the rest to
+        // `BamReader::new`'s refusal of what was read.
+        let mut complete =
+            read_field(&mut input, &mut buf, 4)? == 4 && read_field(&mut input, &mut buf, 4)? == 4;
+        if complete {
+            let text = int(&buf, 4).max(0) as usize;
+            complete = read_field(&mut input, &mut buf, text)? == text
+                && read_field(&mut input, &mut buf, 4)? == 4;
+        }
+        if complete {
+            let references = int(&buf, buf.len() - 4).max(0);
+            for _ in 0..references {
+                if read_field(&mut input, &mut buf, 4)? != 4 {
+                    break;
+                }
+                let name = int(&buf, buf.len() - 4).max(1) as usize;
+                if read_field(&mut input, &mut buf, name - 1)? != name - 1
+                    || read_field(&mut input, &mut buf, 1)? != 1
+                    || read_field(&mut input, &mut buf, 4)? != 4
+                {
+                    break;
+                }
+            }
+        }
+        let reader = BamReader::new(&buf).map_err(BamStreamError::Read)?;
+        Ok(Self {
+            input,
+            buf: Vec::new(),
+            ahead: None,
+            failed: false,
+            header: reader.header,
+        })
+    }
+
+    /// `BAMRecordCodec.decode`: `None` where the record's length cannot be read whole.
+    pub(crate) fn read_record(&mut self) -> Option<Result<BamRecord, BamStreamError>> {
+        self.buf.clear();
+        match read_field(&mut self.input, &mut self.buf, 4) {
+            Err(error) => return Some(Err(error.into())),
+            Ok(4) => {}
+            Ok(_) => return None,
+        }
+        let length = i32::from_le_bytes(self.buf[..4].try_into().unwrap());
+        // Shorter than the fixed fields is refused before any is read, by `decode` below.
+        if length >= 32 {
+            let end = 4 + length as usize;
+            // A record whole in the block at hand meets no block boundary, so its fields' reads
+            // are one copy.
+            match self.input.fill_buf() {
+                Err(error) => return Some(Err(error.into())),
+                Ok(at_hand) if at_hand.len() >= end - 4 => {
+                    self.buf.extend_from_slice(&at_hand[..end - 4]);
+                    self.input.consume(end - 4);
+                    return self.decoded();
+                }
+                // That was the first field's read finding nothing: it ends there.
+                Ok([]) => return self.decoded(),
+                Ok(_) => {}
+            }
+            let mut from = 4;
+            for to in RECORD_FIELDS.into_iter().chain([end]) {
+                match read_field(&mut self.input, &mut self.buf, to - from) {
+                    Err(error) => return Some(Err(error.into())),
+                    Ok(n) if n < to - from => break,
+                    Ok(_) => from = to,
+                }
+            }
+        }
+        self.decoded()
+    }
+
+    fn decoded(&self) -> Option<Result<BamRecord, BamStreamError>> {
+        match BamRecord::decode(&self.buf) {
+            Ok(None) => None,
+            Ok(Some((record, _))) => Some(Ok(record)),
+            Err(e) => Some(Err(BamStreamError::Read(ReadError::Record(e)))),
+        }
+    }
+}
+
+impl<S: std::io::Read + std::io::Seek> BamStreamReader<htsjdk_bgzf::BgzfReader<S>> {
+    /// [`Self::new`] on a file, as `SamReaderFactory` opens one: the iterator then seeks to the
+    /// first record's pointer, which reads past an empty block there, as `BAMFileReader` does.
+    pub fn from_file(input: htsjdk_bgzf::BgzfReader<S>) -> Result<Self, BamStreamError> {
+        let mut reader = Self::new(input)?;
+        let first = reader.input.virtual_pos();
+        reader
+            .input
+            .seek_virtual(first)
+            .map_err(|e| BamStreamError::Io(e.into()))?;
+        Ok(reader)
+    }
+}
+
+/// `BinaryCodec.readBytes` of `n` bytes, appended to `buf`: its `read` calls, each copying until
+/// `n` is reached or `input` has nothing at hand, and the first that finds nothing ending it.
+/// Answers how many bytes landed, `n` unless the input ended first.
+fn read_field(
+    input: &mut impl std::io::BufRead,
+    buf: &mut Vec<u8>,
+    n: usize,
+) -> std::io::Result<usize> {
+    let mut got = 0;
+    while got < n {
+        let mut this_call = 0;
+        while got < n {
+            let at_hand = input.fill_buf()?;
+            if at_hand.is_empty() {
+                break;
+            }
+            let k = at_hand.len().min(n - got);
+            buf.extend_from_slice(&at_hand[..k]);
+            input.consume(k);
+            got += k;
+            this_call += k;
+        }
+        if this_call == 0 {
+            break;
+        }
+    }
+    Ok(got)
+}
+
+impl<R: std::io::BufRead> Iterator for BamStreamReader<R> {
+    type Item = Result<BamRecord, BamStreamError>;
+
+    /// `BAMFileIterator.next`: the record read ahead, once the one after it is read; a failure
+    /// there is thrown in its place.
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
+        let current = match self.ahead.take() {
+            Some(ahead) => ahead,
+            None => self.read_record(),
+        };
+        match current {
+            None => None,
+            Some(Err(error)) => {
+                self.failed = true;
+                Some(Err(error))
+            }
+            Some(Ok(record)) => {
+                let next = self.read_record();
+                if let Some(Err(error)) = next {
+                    self.failed = true;
+                    return Some(Err(error));
+                }
+                self.ahead = Some(next);
+                Some(Ok(record))
             }
         }
     }
@@ -351,6 +659,65 @@ mod tests {
                 ),
                 "a header cut at {cut} must be refused"
             );
+        }
+    }
+
+    /// The stream reader, fed a byte at a time or whole, answers what [`BamReader`] answers:
+    /// the header, the records, and the refusal of a file cut anywhere -- but for the record
+    /// before a refusal, which `BAMFileIterator`, a record ahead, never hands out.
+    #[test]
+    fn the_stream_reader_reads_what_the_whole_file_reader_reads() {
+        struct Trickle<'a>(&'a [u8]);
+        impl std::io::Read for Trickle<'_> {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                let n = out.len().min(self.0.len()).min(1);
+                out[..n].copy_from_slice(&self.0[..n]);
+                self.0 = &self.0[n..];
+                Ok(n)
+            }
+        }
+        let (h, records) = sample();
+        let bytes = write(&h, &records);
+        let mut bad_length = bytes.clone();
+        let first = BamReader::new(&bytes).unwrap().records_start();
+        bad_length[first..first + 4].copy_from_slice(&(-5i32).to_le_bytes());
+        let mut inputs: Vec<Vec<u8>> = (0..=bytes.len()).map(|cut| bytes[..cut].to_vec()).collect();
+        inputs.push(bad_length);
+        inputs.push(b"SAM\x01rest".to_vec());
+        for input in &inputs {
+            let whole = BamReader::new(input).map(|r| {
+                let header = r.header.clone();
+                let mut records = r.collect::<Vec<_>>();
+                if records.len() >= 2 && records.last().unwrap().is_err() {
+                    let _ = records.remove(records.len() - 2);
+                }
+                (header, records)
+            });
+            for trickle in [false, true] {
+                let stream = if trickle {
+                    BamStreamReader::new(Box::new(std::io::BufReader::new(Trickle(input)))
+                        as Box<dyn std::io::BufRead>)
+                } else {
+                    BamStreamReader::new(Box::new(input.as_slice()) as Box<dyn std::io::BufRead>)
+                };
+                let stream = stream.map_err(|e| match e {
+                    BamStreamError::Read(e) => e,
+                    BamStreamError::Io(e) => panic!("{e}"),
+                });
+                let stream = stream.map(|r| {
+                    let header = r.header.clone();
+                    let records: Vec<_> = r
+                        .map(|r| {
+                            r.map_err(|e| match e {
+                                BamStreamError::Read(e) => e,
+                                BamStreamError::Io(e) => panic!("{e}"),
+                            })
+                        })
+                        .collect();
+                    (header, records)
+                });
+                assert_eq!(stream, whole, "{} bytes, trickled: {trickle}", input.len());
+            }
         }
     }
 

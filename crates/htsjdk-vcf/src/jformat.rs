@@ -37,41 +37,44 @@ struct Shortest {
 fn shortest(magnitude: f64) -> Shortest {
     // Java 17's digits, which are not always the shortest that round-trips (decision 0046).
     // `jmath` returns them as `0.<digits> * 10^k`; this module counts from the first digit.
-    let (digits, k) = jmath::to_string::double_digits(magnitude);
+    let (mut digits, k) = jmath::to_string::double_digits(magnitude);
+    for digit in &mut digits {
+        *digit += b'0';
+    }
     Shortest {
-        digits: digits.iter().map(|d| b'0' + d).collect(),
+        digits,
         exp10: k - 1,
     }
 }
 
 /// Rounds `s` half-up (away from zero) to `keep` leading digits.
 ///
-/// Returns the kept digits; `s.exp10` is incremented in place when the carry adds a digit, since
-/// `999` rounding to two digits is `10` at one greater exponent, not `100`.
-fn round_half_up(s: &mut Shortest, keep: usize) -> Vec<u8> {
+/// In place: `s.digits` becomes the kept digits, and `s.exp10` is incremented when the carry adds
+/// a digit, since `999` rounding to two digits is `10` at one greater exponent, not `100`.
+fn round_half_up(s: &mut Shortest, keep: usize) {
     if keep >= s.digits.len() {
-        return s.digits.clone();
+        return;
     }
-    let mut kept = s.digits[..keep].to_vec();
     // Half-up on the *digit string*: only the first dropped digit is consulted, so 0.1249999
     // stays 0.12 while 0.125 becomes 0.13. A rule that looked at the remaining digits would
     // agree on every case but the exact tie, which is the case that matters.
-    if s.digits[keep] < b'5' {
-        return kept;
+    let up = s.digits[keep] >= b'5';
+    s.digits.truncate(keep);
+    if !up {
+        return;
     }
-    for i in (0..kept.len()).rev() {
-        if kept[i] == b'9' {
-            kept[i] = b'0';
+    for digit in s.digits.iter_mut().rev() {
+        if *digit == b'9' {
+            *digit = b'0';
         } else {
-            kept[i] += 1;
-            return kept;
+            *digit += 1;
+            return;
         }
     }
     // Every digit carried: the value grew an order of magnitude.
-    kept.insert(0, b'1');
-    kept.pop();
+    s.digits.insert(0, b'1');
+    s.digits.pop();
     s.exp10 += 1;
-    kept
 }
 
 /// The sign prefix. `-0.0` keeps its sign, as the JVM does.
@@ -85,13 +88,23 @@ fn sign_of(d: f64) -> &'static str {
 
 /// `String.format(Locale.US, "%.<prec>f", d)`.
 pub fn format_fixed(d: f64, prec: usize) -> String {
+    let mut out = String::new();
+    format_fixed_into(d, prec, &mut out);
+    out
+}
+
+/// [`format_fixed`], appended to `out`.
+pub fn format_fixed_into(d: f64, prec: usize, out: &mut String) {
     if let Some(s) = non_finite(d) {
-        return s;
+        out.push_str(&s);
+        return;
     }
     let sign = sign_of(d);
     let magnitude = d.abs();
     if magnitude == 0.0 {
-        return format!("{sign}{}", zero_with(prec));
+        out.push_str(sign);
+        out.push_str(&zero_with(prec));
+        return;
     }
 
     let mut s = shortest(magnitude);
@@ -102,15 +115,18 @@ pub fn format_fixed(d: f64, prec: usize) -> String {
         // No digit of the value reaches the requested precision. It still rounds *up* when the
         // first digit is 5 or more and it sits immediately below the last place, which is how
         // 0.005 at two decimals becomes 0.01 rather than 0.00.
-        return if keep == 0 && s.digits[0] >= b'5' {
-            format!("{sign}{}", one_in_last_place(prec))
+        out.push_str(sign);
+        out.push_str(&if keep == 0 && s.digits[0] >= b'5' {
+            one_in_last_place(prec)
         } else {
-            format!("{sign}{}", zero_with(prec))
-        };
+            zero_with(prec)
+        });
+        return;
     }
-    let digits = round_half_up(&mut s, keep as usize);
+    round_half_up(&mut s, keep as usize);
+    let digits = &s.digits;
 
-    let mut out = String::from(sign);
+    out.push_str(sign);
     if s.exp10 >= 0 {
         let int_len = s.exp10 as usize + 1;
         for i in 0..int_len {
@@ -136,7 +152,6 @@ pub fn format_fixed(d: f64, prec: usize) -> String {
             }
         }
     }
-    out
 }
 
 /// `String.format(Locale.US, "%.<prec>e", d)`.
@@ -151,7 +166,8 @@ pub fn format_scientific(d: f64, prec: usize) -> String {
     }
 
     let mut s = shortest(magnitude);
-    let digits = round_half_up(&mut s, prec + 1);
+    round_half_up(&mut s, prec + 1);
+    let digits = &s.digits;
 
     let mut out = String::from(sign);
     out.push(digits[0] as char);

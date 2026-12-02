@@ -169,6 +169,15 @@ pub fn uncompress(bytes: &[u8], separator: u8) -> Result<Vec<u8>, NxError> {
         decode_name(&mut streams, &mut decoded, i)?;
         decoded.out.push(separator);
     }
+    // 5.0.0 puts the names into a buffer of the declared length: longer overflows it, shorter
+    // leaves zeros at the end.
+    if decoded.out.len() > length {
+        return Err(NxError::Cram(
+            "java.nio.BufferOverflowException: the names decode longer than the declared length"
+                .to_string(),
+        ));
+    }
+    decoded.out.resize(length, 0);
     Ok(decoded.out)
 }
 
@@ -263,7 +272,15 @@ fn decode_name(
         match token_type {
             TOKEN_CHAR => {
                 let c = streams.get(position, TOKEN_CHAR)?.byte()?;
-                decoded.out.push(c);
+                if c.is_ascii() {
+                    decoded.out.push(c);
+                } else {
+                    // `(char) byte` sign-extends to U+FF80..U+FFFF, three bytes in UTF-8.
+                    let c = char::from_u32(u32::from(c as i8 as i16 as u16)).unwrap_or('\u{FFFD}');
+                    decoded
+                        .out
+                        .extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+                }
             }
             TOKEN_STRING => {
                 let stream = streams.get(position, TOKEN_STRING)?;
@@ -272,7 +289,14 @@ fn decode_name(
                     .iter()
                     .position(|&b| b == 0)
                     .ok_or(NxError::Truncated)?;
-                decoded.out.extend_from_slice(&rest[..end]);
+                let text = &rest[..end];
+                if text.is_ascii() {
+                    decoded.out.extend_from_slice(text);
+                } else {
+                    decoded
+                        .out
+                        .extend_from_slice(String::from_utf8_lossy(text).as_bytes());
+                }
                 stream.pos += end + 1;
             }
             TOKEN_DIGITS => {
@@ -353,6 +377,16 @@ fn uncompress_reference(bytes: &[u8], separator: u8) -> Result<Vec<u8>, NxError>
         out.extend_from_slice(&name);
         out.push(separator);
     }
+    // 5.0.0 puts the names into a buffer of the declared length: a name that decodes longer than
+    // it was written (a char token past 0x7F) overflows it, and one that decodes shorter leaves
+    // zeros at the end.
+    if out.len() > length {
+        return Err(NxError::Cram(
+            "java.nio.BufferOverflowException: the names decode longer than the declared length"
+                .to_string(),
+        ));
+    }
+    out.resize(length, 0);
     Ok(out)
 }
 
@@ -390,8 +424,18 @@ fn decode_name_reference(
     loop {
         let token_type = streams.get(position, TOKEN_TYPE)?.byte()?;
         let token: Vec<u8> = match token_type {
-            TOKEN_CHAR => vec![streams.get(position, TOKEN_CHAR)?.byte()?],
-            TOKEN_STRING => streams.get(position, TOKEN_STRING)?.string()?,
+            // `(char) byte` sign-extends, so a byte past 0x7F is U+FF80..U+FFFF, which the
+            // name's `getBytes()` (UTF-8 in the oracle image) writes as three bytes.
+            TOKEN_CHAR => {
+                let b = streams.get(position, TOKEN_CHAR)?.byte()?;
+                let c = char::from_u32(u32::from(b as i8 as i16 as u16)).unwrap_or('\u{FFFD}');
+                c.to_string().into_bytes()
+            }
+            TOKEN_STRING => {
+                String::from_utf8_lossy(&streams.get(position, TOKEN_STRING)?.string()?)
+                    .into_owned()
+                    .into_bytes()
+            }
             TOKEN_DIGITS => streams
                 .get(position, TOKEN_DIGITS)?
                 .int()?
@@ -515,7 +559,7 @@ impl EncodeToken {
     }
 }
 
-fn is_alphanumeric(c: u8) -> bool {
+fn is_alphanumeric(c: char) -> bool {
     c.is_ascii_alphanumeric()
 }
 
@@ -599,34 +643,40 @@ fn tokenise<'a>(
     index.insert(name, n);
     let prev = n.checked_sub(1).map(|p| &previous[p]);
 
+    // 5.0.0 tokenises the name as a Java String, so fragments are runs of UTF-16 chars and a
+    // one-char fragment is a char token however many UTF-8 bytes the char takes.
+    let text = String::from_utf8_lossy(name);
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let byte_at = |c: usize| chars.get(c).map_or(text.len(), |&(b, _)| b);
     let mut pos = 0;
     let mut i = 1usize;
-    while pos < name.len() {
+    while pos < chars.len() {
         let start = pos;
-        if is_alphanumeric(name[pos]) {
-            let limit = name.len().min(start + 9);
+        if is_alphanumeric(chars[pos].1) {
+            let limit = chars.len().min(start + 9);
             loop {
                 pos += 1;
-                if !(pos < limit && is_alphanumeric(name[pos])) {
+                if !(pos < limit && is_alphanumeric(chars[pos].1)) {
                     break;
                 }
             }
         } else {
             loop {
                 pos += 1;
-                if !(pos < name.len() && !is_alphanumeric(name[pos])) {
+                if !(pos < chars.len() && !is_alphanumeric(chars[pos].1)) {
                     break;
                 }
             }
         }
-        let fragment = &name[start..pos];
+        let fragment = &text.as_bytes()[byte_at(start)..byte_at(pos)];
+        let units: usize = chars[start..pos].iter().map(|(_, c)| c.len_utf16()).sum();
         let mut kind = TOKEN_STRING;
         let mut relative = Relative::Text(fragment.to_vec());
         if is_all_digits_leading_zero(fragment) {
             kind = TOKEN_DIGITS0;
         } else if is_all_digits(fragment) {
             kind = TOKEN_DIGITS;
-        } else if fragment.len() == 1 {
+        } else if units == 1 {
             kind = TOKEN_CHAR;
         }
         let prev_token = prev.filter(|p| p.len() > i + 1).map(|p| &p[i]);
@@ -705,15 +755,21 @@ fn distribute(tokens: &[Vec<EncodeToken>], position: usize) -> Vec<Option<Vec<u8
                 put(token.kind, &token.relative_int().to_le_bytes())
             }
             TOKEN_STRING => {
-                let mut text: Vec<u8> = token
-                    .relative_text()
-                    .iter()
-                    .map(|&b| if b.is_ascii() { b } else { b'?' })
+                // `getBytes(US_ASCII)`: one `?` per code point past 0x7F.
+                let mut text: Vec<u8> = String::from_utf8_lossy(&token.relative_text())
+                    .chars()
+                    .map(|c| if c.is_ascii() { c as u8 } else { b'?' })
                     .collect();
                 text.push(0);
                 put(TOKEN_STRING, &text);
             }
-            TOKEN_CHAR => put(TOKEN_CHAR, &token.relative_text()[..1]),
+            // `(byte) charAt(0)`: the char's low byte.
+            TOKEN_CHAR => {
+                let c = String::from_utf8_lossy(&token.relative_text())
+                    .chars()
+                    .next();
+                put(TOKEN_CHAR, &[c.map_or(0, |c| c as u32 as u8)]);
+            }
             TOKEN_DIGITS0 => {
                 put(TOKEN_DIGITS0, &token.relative_int().to_le_bytes());
                 put(TOKEN_DZLEN, &[token.relative_text().len() as u8]);

@@ -75,7 +75,12 @@ fn every_gather_case_is_byte_identical() {
     assert_eq!(cases.len(), 5, "gather case count");
     for case in &cases {
         let refs: Vec<&[u8]> = case.inputs.iter().map(|v| v.as_slice()).collect();
-        let out = htsjdk_bam::gather_bam_files(&refs).expect("gather");
+        let out = htsjdk_bam::gather_bam_files_with(
+            &refs,
+            htsjdk_bgzf::DEFAULT_COMPRESSION_LEVEL,
+            htsjdk_bgzf::Deflater::Jdk,
+        )
+        .expect("gather");
         assert_eq!(
             out.len(),
             case.gathered.len(),

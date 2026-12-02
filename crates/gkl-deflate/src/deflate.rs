@@ -201,14 +201,14 @@ enum Hash {
 /// The CRC-32C the SSE4.2 `crc32` instruction computes: reflected, polynomial 0x1EDC6F41, and no
 /// final inversion. `_mm_crc32_u32(0, val)` processes `val`'s four bytes least-significant first.
 #[inline]
-fn crc32c_u32(val: u32) -> u32 {
+pub(crate) fn crc32c_u32(val: u32) -> u32 {
     // The instruction where the CPU has it: Arm's `crc32cw` is the same CRC as SSE4.2's.
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", not(feature = "table-crc32c")))]
     if std::arch::is_aarch64_feature_detected!("crc") {
         // SAFETY: the CPU was just found to have the instruction.
         return unsafe { crc32c_u32_arm(val) };
     }
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(feature = "table-crc32c")))]
     if std::arch::is_x86_feature_detected!("sse4.2") {
         // SAFETY: the CPU was just found to have the instruction.
         return unsafe { crc32c_u32_x86(val) };

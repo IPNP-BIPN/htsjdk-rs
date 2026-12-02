@@ -13,8 +13,12 @@ use htsjdk_bam::header::{SamHeader, SequenceRecord};
 use htsjdk_bam::record::{BamRecord, READ_UNMAPPED_FLAG};
 use htsjdk_bam::writer::BamWriter;
 
-fn golden_text() -> String {
-    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/bai.txt.gz");
+/// `bai.txt.gz` is `BaiDump` under `-Dsamjdk.use_libdeflate=false` (the JDK deflater),
+/// `bai_libdeflate.txt.gz` the same dump with libdeflate on, as htsjdk 5.0.0 ships.
+fn golden_text_of(file: &str) -> String {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data")
+        .join(file);
     let f = std::fs::File::open(&p).expect("golden corpus");
     let mut s = String::new();
     flate2::read::GzDecoder::new(f)
@@ -24,7 +28,11 @@ fn golden_text() -> String {
 }
 
 fn goldens(kind: &str) -> Vec<(String, Vec<u8>)> {
-    golden_text()
+    goldens_of("bai.txt.gz", kind)
+}
+
+fn goldens_of(file: &str, kind: &str) -> Vec<(String, Vec<u8>)> {
+    golden_text_of(file)
         .lines()
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
         .filter_map(|l| {
@@ -184,7 +192,25 @@ fn cases() -> Vec<(String, SamHeader, Vec<BamRecord>)> {
 }
 
 fn build(header: &SamHeader, records: &[BamRecord]) -> (Vec<u8>, Vec<u8>) {
-    let mut w = BamWriter::new(Vec::new(), header).unwrap().with_index();
+    build_with(header, records, Some(htsjdk_bgzf::Deflater::Jdk))
+}
+
+/// `None` is `BamWriter::new`, the default deflater.
+fn build_with(
+    header: &SamHeader,
+    records: &[BamRecord],
+    deflater: Option<htsjdk_bgzf::Deflater>,
+) -> (Vec<u8>, Vec<u8>) {
+    let w = match deflater {
+        Some(d) => BamWriter::with_compression(
+            Vec::new(),
+            header,
+            htsjdk_bgzf::DEFAULT_COMPRESSION_LEVEL,
+            d,
+        ),
+        None => BamWriter::new(Vec::new(), header),
+    };
+    let mut w = w.unwrap().with_index();
     for r in records {
         w.write(r).unwrap();
     }
@@ -307,4 +333,26 @@ fn the_goldens_exercise_the_structures_that_matter() {
         max_chunks > 1,
         "chunks must stop coalescing across BGZF blocks; largest chunk list was {max_chunks}"
     );
+}
+
+/// The default writer, BAM and index, against `BaiDump` with libdeflate on: the index records
+/// block addresses, so it follows the deflater as the BAM does.
+#[test]
+fn the_default_writer_writes_htsjdk_5_0_0s_bam_and_bai() {
+    let cases = cases();
+    for kind in ["bam", "bai"] {
+        let goldens = goldens_of("bai_libdeflate.txt.gz", kind);
+        assert_eq!(cases.len(), goldens.len(), "case lists have drifted");
+        for ((name, header, records), (golden_name, expected)) in cases.iter().zip(&goldens) {
+            assert_eq!(name, golden_name, "case lists out of step");
+            let (bam, bai) = build_with(header, records, None);
+            let got = if kind == "bam" { bam } else { bai };
+            assert!(
+                &got == expected,
+                "{kind} {name}: {} vs {} bytes",
+                got.len(),
+                expected.len()
+            );
+        }
+    }
 }

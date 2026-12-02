@@ -14,6 +14,10 @@
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+// CPU and peak RSS per op, shared by every bench binary.
+#[path = "../../../../tools/benchmark/bench_usage.rs"]
+mod bench_usage;
+
 use std::fmt::Write as _;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -43,15 +47,19 @@ impl Bench {
     /// `setup()` made outside the timing.
     fn time<S, T>(&self, name: &str, setup: impl Fn() -> S, f: impl Fn(S) -> T) -> T {
         let out = f(setup());
+        let mut usage = bench_usage::Usage::default();
         for run in 0..self.reps {
             let input = setup();
+            let began = bench_usage::Usage::begin();
             let start = Instant::now();
             let answer = std::hint::black_box(f(input));
             let seconds = start.elapsed().as_secs_f64();
+            usage.end(began);
             // The answer is freed after the clock stops, as the JVM's collector frees htsjdk's later.
             drop(answer);
             println!("rust_{name}_run{run}_secs={:.6}", seconds);
         }
+        usage.print(name, self.reps);
         out
     }
 
