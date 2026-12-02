@@ -8,6 +8,9 @@
   "crates/htsjdk-vcf/src/attributes.rs": {
    "Some(sign * value * 2f64.powi(exponent))": "parse: a VCF hex-float field, Double.parseDouble's scaling by an exact power of two"
   },
+  "crates/htsjdk-vcf/src/encoder.rs": {
+   "check(unit * 10f64.powi((state % 12) as i32 - 3));": "test: the magnitude of a random QUAL fed to both formatters in the_qual_shortcut_is_the_exact_format, an input and never an expected value"
+  },
   "crates/htsjdk-vcf/src/genotype_likelihoods.rs": {
    "Some(sign * value * 2f64.powi(exponent))": "parse: a VCF hex-float field, Double.parseDouble's scaling by an exact power of two"
   },
