@@ -64,7 +64,7 @@ divergence from the oracle in its own right (see the last section).
 | CRAM quality scores with a byte-array HUFFMAN encoding can be read | #1854 | b | #290 took it; reverted to 5.0.0: `Encoding not found: value type=BYTE_ARRAY, encoding id=HUFFMAN` |
 | CRAM iterators over one seekable stream no longer cut each other short | #1908 | a | no counterpart: each reader owns its bytes |
 | A CRAM opened by `Path` is read through a buffer (speed on NFS) | #1822 | a | not present: the stream reader fills 1 MiB at a time |
-| `ReferenceSource` keyed on the contig's name: one source serving CRAMs with `@SQ` in different orders | #1875 | b ⚑ | 5.0.0's: `FastaReference::sequence_bases_by_index` caches the last contig by index; one source shared by two readers fails as 5.0.0 does (`cram-shared-reference`) |
+| `ReferenceSource` keyed on the contig's name: one source serving CRAMs with `@SQ` in different orders | #1875 | b ⚑ | 5.0.0's: `FastaReference::region_bases_by_index` caches the last contig by index; one source shared by two readers fails as 5.0.0 does (`cram-shared-reference`) |
 | `CRAMFileReader` constructors without a stringency use `SILENT` | #1909 | c | |
 | The beta CRAM encoders write the version they name | #1906 | c | |
 | A CRAM reader on a stream that can't seek throws `IllegalStateException`, not NPE | #1791 | a | no counterpart: no query on a stream |

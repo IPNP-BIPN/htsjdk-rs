@@ -1737,7 +1737,7 @@
       "title": "One ReferenceSource shared by CRAM readers",
       "status": "oracle-backed",
       "harness": "tools/cram-conformance",
-      "why": "One SamReaderFactory.referenceSequence(fa) shares one ReferenceSource across every open(), and 5.0.0 caches its last contig by sequence index alone: a second CRAM whose @SQ order differs is handed the first one's contig 0 and its slice MD5 check throws CRAMException. FastaReference::sequence_bases_by_index keeps that cache, so one FastaReference passed to both readers fails the same way.",
+      "why": "One SamReaderFactory.referenceSequence(fa) shares one ReferenceSource across every open(), and 5.0.0 caches its last contig by sequence index alone: a second CRAM whose @SQ order differs is handed the first one's contig 0 and its slice MD5 check throws CRAMException. FastaReference::region_bases_by_index keeps that cache, so one FastaReference passed to both readers fails the same way.",
       "compare": {
         "mode": "named"
       },
