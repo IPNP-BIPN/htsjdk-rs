@@ -995,7 +995,7 @@ mod tests {
             sam_text: Some(Box::default()),
             ..BamRecord::default()
         };
-        let mut agree =|bytes: &[u8]| match (BamRecord::decode(bytes), dirty.decode_into(bytes)) {
+        let mut agree = |bytes: &[u8]| match (BamRecord::decode(bytes), dirty.decode_into(bytes)) {
             (Ok(Some((record, used))), Ok(Some(into))) => {
                 assert_eq!(used, into);
                 assert_eq!(dirty, record);
