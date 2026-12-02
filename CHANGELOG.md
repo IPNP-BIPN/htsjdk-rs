@@ -13,6 +13,54 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
 
 ### Added
 
+- **VCF site records never decoded**: a `SiteRecord` whose eight site columns pass the raw
+  grammar picard-rs's raw-sites reader used (plain POS, `ACGTN` REF, distinct ALTs, a sorted
+  FILTER, canonical INFO with an integer END; QUAL in any number form, formatted at the write as
+  decode then encode would) holds only its line and column ends: `contig`, `start`, `stop` and
+  `info_value` read the text, `set_filters` and `put_info` are stored, `variant()` decodes on
+  demand, `id` and `allele_texts` read ID, REF and ALT, and `encode_site_into` copies CHROM
+  through ALT and the genotype block. The read
+  buffer is handed to the record, INFO is checked in one byte pass that also looks each key up
+  once, so an encoder whose header holds the reader's INFO ids skips its own check. Every record
+  of both scale files takes this path; output is the same bytes as before and the same text as
+  htsjdk's. Reading, setting FILTER to PASS and writing at level 2 (igzip, one thread, system
+  malloc), against the entry below: the cohort from 40.5 G instructions and 2.6 s CPU to
+  33.2 G and 2.2 s, gnomAD chr20 sites from 46.4 G and 2.7 s to 27.6 G and 1.7 s, 8-11 MB peak
+  RSS either way; htsjdk takes 114 G and 8.0 s, and 167 G and 9.8 s, at 1.34-1.35 GB. A reader
+  opened `for_encoding()` looks every INFO key up at the read (1.1-1.3 G), so the encoder skips
+  its own walk (2.3-2.5 G); one that only reads does not, and reads `site_records` in 11.0 G and
+  0.72 s, and 14.9 G and 0.90 s, from 15.9 G and 0.97 s, and 29.0 G and 1.61 s.
+  `VcfStreamReader::with_header` reads the records after a header read elsewhere, and `lossy()`
+  reads lines as `String::from_utf8_lossy` does, for gatk-rs's plain-file reader.
+
+- **VCF records with INFO left as text**: `VcfStreamReader::site_records` yields `SiteRecord`s,
+  decoded as `records()` decodes them but with INFO kept as its text when re-encoding would give
+  that text back (keys strictly ascending, no field the decoder rewrites), so nothing is built
+  for it; `SiteRecord::info_value` reads one key, `into_variant` decodes the rest, and
+  `VcfEncoder::encode_site_into` writes the text, merging in by key whatever was put since the
+  read. `VcfRecords::skipping` passes lines over undecoded but counted, as gatk-rs's
+  `Records::skipping` did. The INFO texts the decoder rewrites (`KEY=`, a Flag's `KEY=0`, a
+  bare non-Flag, duplicates, `%` under 4.3) take the old path; every record of both scale
+  files took the text path. Reading, setting FILTER to PASS and writing at level 2 (igzip, one
+  thread, system malloc): the 32-sample cohort (517 k records) from 58.1 G instructions and
+  4.0-4.3 s CPU to 40.5 G and 2.8-3.1 s, gnomAD chr20 sites (5.6 M) from 83.4-84.2 G and
+  4.8-5.5 s to 46.5 G and 2.9-3.6 s, 8-10 MB peak RSS either way (CPU taken at load average
+  30-50). htsjdk's `VCFFileReader` into `VariantContextWriter` takes 112-115 G and 8.5-9.0 s,
+  and 168-169 G and 10.8 s, at 1.34-1.37 GB; through libdeflate the bytes are its bytes. The
+  eager path gains from the same work: no allocation for the
+  column split, an upper-case REF or an allele's display, a QUAL formatted from `qual * 100`
+  away from a tie (checked against the exact `%.2f` on 3 M values), integers without `fmt`, no
+  key set for a record without genotypes, and no deferred-genotype source for a sites-only
+  file: 58.1 G to 55.7 G and 84 G to 64 G.
+
+- **BAM records decoded into a record the caller keeps**: `BamStreamReader::read_into` hands out
+  the next record as the iterator does, look-ahead and failure placement included (suite
+  `bam-empty-block` runs both), decoding over the allocations of the record it is given through
+  `BamRecord::decode_into`; only the tags are allocated per record. Reading all of NA12878 chr20
+  (17.7M records, one thread) drops from 110.4 G instructions and 7.8-8.3 s CPU to 84.6 G and
+  6.9 s, 6.7 MB peak RSS either way; the records hash the same. mimalloc alone gives 86.1 G
+  and 7.2-7.3 s at 7.8 MB, and both together 79.3 G. The iterator is unchanged (111.2 G).
+
 - **CRAM reference, windowed and evicting**: `FastaReference` no longer keeps every sequence it
   has read. A reader moving forward reads aligned 1 Mi-base windows through the `.fai`, keeping
   32 Mi bases of them; a reader stepping back (an unsorted file) and a writer get whole
@@ -62,6 +110,10 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
   written from a stable sort of the borrowed attributes rather than a map of copied values, and
   decode moves its strings into the record. On the gnomAD chr20 rewrite above this is 6.6–6.8 s
   CPU and 94 G instructions, against 8.6–9.2 s and 116 G before; the output is unchanged.
+  Sample columns are written straight into the line rather than through a `String` per field,
+  and the header's ids hash with FxHash's word step rather than SipHash: ten passes encoding
+  100k records of the 32-sample 1000 Genomes chr20 cohort drop from 15.1 G instructions to
+  12.8 G, the same bytes.
 
 - **Header lookups a caller can keep**: `record_parse::InfoTypes` now owns its ids, and the new
   `encoder::HeaderIds` holds what `VcfEncoder` looks up per record (`VcfEncoder::with_ids`).
@@ -113,7 +165,10 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
   instruction, load in bounds without a copy, keep their buffers between blocks and loop the hot
   path in place: the same bytes for 9.0 G fewer of 17.4 G instructions on 316 MB of NA12878 chr20
   BAM payload, one thread (0.80 s to 0.56-0.60 s user). The `table-crc32c` feature forces the
-  software CRC to check a CPU without the instruction.
+  software CRC to check a CPU without the instruction. A stream no longer clears its kept
+  buffers, which it writes before it reads, and resets only the hash buckets it reaches: on
+  gnomAD chr20 as text (309 MB) that is 8.64-8.74 G instructions to 8.50 G at level 1, the same
+  bytes. Against main, which allocated them zeroed per block, it is 18.9 G and 0.84 s CPU.
 
 - **The default BGZF deflater is libdeflate, as in htsjdk 5.0.0**: `Deflater::default()`, and so
   `BgzfWriter::new`/`with_level`, `BamWriter::new`, the BAM header block, gather, reheader and the

@@ -59,6 +59,25 @@ fn stream(raw: &[u8], cuts: &[(usize, usize)], threads: usize) -> String {
     format!("ok {}", names.join(","))
 }
 
+/// [`stream`] through `read_into`, one record decoded over the last.
+fn stream_into(raw: &[u8], cuts: &[(usize, usize)], threads: usize) -> String {
+    let file = file(raw, cuts);
+    let bgzf = BgzfReader::with_threads(std::io::Cursor::new(file), threads);
+    let mut names = Vec::new();
+    let mut reader = match BamStreamReader::from_file(bgzf) {
+        Ok(r) => r,
+        Err(_) => return "err after ".to_string(),
+    };
+    let mut record = htsjdk_bam::record::BamRecord::default();
+    while let Some(read) = reader.read_into(&mut record) {
+        match read {
+            Ok(()) => names.push(record.read_name.clone()),
+            Err(_) => return format!("err after {}", names.join(",")),
+        }
+    }
+    format!("ok {}", names.join(","))
+}
+
 fn read(raw: &[u8], cuts: &[(usize, usize)]) -> String {
     let file = file(raw, cuts);
     let plain = decompress_all(&file).unwrap();
@@ -109,6 +128,12 @@ fn empty_blocks_end_or_break_the_records_where_5_0_0_does() {
                 stream(&raw, &cuts, threads),
                 want,
                 "{} streamed, {threads} threads",
+                f[1]
+            );
+            assert_eq!(
+                stream_into(&raw, &cuts, threads),
+                want,
+                "{} read_into, {threads} threads",
                 f[1]
             );
         }
