@@ -579,6 +579,7 @@ impl BamRecord {
         self.mate_reference_index = mate_reference_index;
         self.mate_alignment_start = mate_alignment_start;
         self.inferred_insert_size = inferred_insert_size;
+        self.sam_text = None;
         Ok(Some(total))
     }
 }
@@ -989,8 +990,12 @@ mod tests {
             .map(|r| r.encode().unwrap())
             .collect();
         inputs.push(samtools_record());
-        let mut dirty = BamRecord::default();
-        let mut agree = |bytes: &[u8]| match (BamRecord::decode(bytes), dirty.decode_into(bytes)) {
+        // A record the SAM text parser left behind: a BAM record has no text.
+        let mut dirty = BamRecord {
+            sam_text: Some(Box::default()),
+            ..BamRecord::default()
+        };
+        let mut agree =|bytes: &[u8]| match (BamRecord::decode(bytes), dirty.decode_into(bytes)) {
             (Ok(Some((record, used))), Ok(Some(into))) => {
                 assert_eq!(used, into);
                 assert_eq!(dirty, record);
