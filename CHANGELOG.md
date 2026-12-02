@@ -104,6 +104,11 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
 
 ### Changed
 
+- **`jmath::math::{log, log10, exp, pow, log1p, expm1}` are fdlibm on every target** (decision
+  0052, the project owner's): output no longer depends on the CPU and equals arm64 Java 17's
+  `Math`, which is `StrictMath` for these six; it may differ from x86-64 Java's intrinsics in the
+  last digit. `strict_math::log10` is new (FDLIBM 5.3 `e_log10.c`); the correctly rounded `log`
+  (decisions 0006 and 0045) is removed. `tests/data/jmath.aarch64.csv.gz` is the arm64 witness.
 - **igzip levels 1 and 2** (GKL's, and GATK's BGZF default at 2) hash with the CPU's CRC-32C
   instruction, load in bounds without a copy, keep their buffers between blocks and loop the hot
   path in place: the same bytes for 9.0 G fewer of 17.4 G instructions on 316 MB of NA12878 chr20

@@ -1,6 +1,6 @@
 # 0045. A correctly rounded `log` may be computed any way that is certain
 
-**Status:** accepted
+**Status:** superseded by [0052](0052-math-is-fdlibm-on-every-target.md)
 **Date:** 2026-10-09
 **Refines:** [0006](0006-correct-rounding-is-the-target-for-log-and-log10.md)
 **Result:** `jmath::math::log` and `log10` return the same bits 24 times faster
