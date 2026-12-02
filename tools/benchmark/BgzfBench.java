@@ -80,28 +80,36 @@ public class BgzfBench {
         byte[] framed = null;
         // The first run is thrown away: it pays the JIT, and the port has no equivalent cost.
         deflate(input, level);
+        Usage usage = new Usage();
         for (int r = 0; r < reps; r++) {
+          double began = Usage.begin();
           long t0 = System.nanoTime();
           framed = deflate(input, level);
           long ns = System.nanoTime() - t0;
+          usage.end(began);
           System.out.printf(
               "java_deflate_%s_level%d_run%d_mbps=%.2f%n",
               names[p], level, r, (megabytes * 1e9) / ns);
         }
+        usage.print("deflate_" + names[p] + "_level" + level, reps);
         System.out.printf(
             "java_deflate_%s_level%d_bytes=%d md5=%s%n",
             names[p], level, framed.length, md5(framed, framed.length));
 
         inflate(framed);
+        usage = new Usage();
         for (int r = 0; r < reps; r++) {
+          double began = Usage.begin();
           long t0 = System.nanoTime();
           byte[] back = inflate(framed);
           long ns = System.nanoTime() - t0;
+          usage.end(began);
           if (back.length != input.length) throw new IllegalStateException("round trip lost bytes");
           System.out.printf(
               "java_inflate_%s_level%d_run%d_mbps=%.2f%n",
               names[p], level, r, (megabytes * 1e9) / ns);
         }
+        usage.print("inflate_" + names[p] + "_level" + level, reps);
       }
     }
   }

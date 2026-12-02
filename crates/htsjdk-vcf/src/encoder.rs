@@ -20,11 +20,12 @@
 //! up with different numbers of colons. `isMissingValue` counts those two characters and
 //! compares to the length, which also makes the *empty string* a missing value.
 
-use std::collections::{BTreeMap, HashSet};
+use std::borrow::Cow;
+use std::collections::HashSet;
 
 use crate::allele::Allele;
 use crate::header::{HeaderLine, VcfHeader};
-use crate::variant::{Genotype, VariantContext};
+use crate::variant::{Genotype, Value, VariantContext};
 
 /// Missing-from-header handling, mirroring `allowMissingFieldsInHeader`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -52,21 +53,22 @@ pub enum EncodeError {
     Genotypes(crate::genotypes_context::GenotypeError),
 }
 
-pub struct VcfEncoder<'a> {
-    header: &'a VcfHeader,
-    /// The INFO, FORMAT and FILTER ids the header declares, collected once: the per-key checks
-    /// used to scan every header line, `##contig` included, for every key of every record.
-    info_ids: HashSet<&'a str>,
-    format_ids: HashSet<&'a str>,
-    filter_ids: HashSet<&'a str>,
-    missing_fields: MissingFields,
-    /// `outputTrailingFormatFields`. htsjdk defaults it to false, i.e. trailing missing fields
-    /// *are* trimmed.
-    output_trailing_format_fields: bool,
+/// What [`VcfEncoder`] looks up in its header for every record: the INFO, FORMAT and FILTER ids
+/// the header declares, and whether no sample is named twice. Collected once: the per-key checks
+/// used to scan every header line, `##contig` included, for every key of every record. It owns
+/// its ids, so a caller can keep it beside the header it was built from
+/// ([`VcfEncoder::with_ids`]); it is that header's only.
+#[derive(Debug, Clone)]
+pub struct HeaderIds {
+    info_ids: HashSet<String>,
+    format_ids: HashSet<String>,
+    filter_ids: HashSet<String>,
+    /// For [`VariantContext::genotype_in`].
+    samples_unique: bool,
 }
 
-impl<'a> VcfEncoder<'a> {
-    pub fn new(header: &'a VcfHeader) -> Self {
+impl HeaderIds {
+    pub fn new(header: &VcfHeader) -> Self {
         let (mut info_ids, mut format_ids, mut filter_ids) =
             (HashSet::new(), HashSet::new(), HashSet::new());
         // The same shapes [`VcfHeader::has_info_line`], `has_format_line` and `has_filter_line`
@@ -74,18 +76,18 @@ impl<'a> VcfEncoder<'a> {
         for line in &header.lines {
             match line {
                 HeaderLine::Compound { key, id, .. } if key == "INFO" => {
-                    info_ids.insert(id.as_str());
+                    info_ids.insert(id.clone());
                 }
                 HeaderLine::Compound { key, id, .. } if key == "FORMAT" => {
-                    format_ids.insert(id.as_str());
+                    format_ids.insert(id.clone());
                 }
                 HeaderLine::Filter { id, .. } => {
-                    filter_ids.insert(id.as_str());
+                    filter_ids.insert(id.clone());
                 }
                 HeaderLine::Structured { key, fields } if key == "FILTER" => {
                     for (name, value) in fields {
                         if name == "ID" {
-                            filter_ids.insert(value.as_str());
+                            filter_ids.insert(value.clone());
                         }
                     }
                 }
@@ -93,10 +95,40 @@ impl<'a> VcfEncoder<'a> {
             }
         }
         Self {
-            header,
             info_ids,
             format_ids,
             filter_ids,
+            samples_unique: names_are_unique(&header.samples),
+        }
+    }
+}
+
+pub struct VcfEncoder<'a> {
+    header: &'a VcfHeader,
+    ids: Cow<'a, HeaderIds>,
+    missing_fields: MissingFields,
+    /// `outputTrailingFormatFields`. htsjdk defaults it to false, i.e. trailing missing fields
+    /// *are* trimmed.
+    output_trailing_format_fields: bool,
+}
+
+impl<'a> VcfEncoder<'a> {
+    /// Collects the header's [`HeaderIds`], which costs about as much as encoding a record of a
+    /// header with hundreds of INFO lines: an encoder made per record should use
+    /// [`Self::with_ids`].
+    pub fn new(header: &'a VcfHeader) -> Self {
+        Self::encoder(header, Cow::Owned(HeaderIds::new(header)))
+    }
+
+    /// [`Self::new`] with `ids` collected from `header` by the caller, once for many encoders.
+    pub fn with_ids(header: &'a VcfHeader, ids: &'a HeaderIds) -> Self {
+        Self::encoder(header, Cow::Borrowed(ids))
+    }
+
+    fn encoder(header: &'a VcfHeader, ids: Cow<'a, HeaderIds>) -> Self {
+        Self {
+            header,
+            ids,
             missing_fields: MissingFields::default(),
             output_trailing_format_fields: false,
         }
@@ -176,7 +208,7 @@ impl<'a> VcfEncoder<'a> {
 
         // QUAL
         if vc.has_log10_p_error() {
-            out.push_str(&format_qual_value(vc.phred_scaled_qual()));
+            format_qual_value_into(vc.phred_scaled_qual(), out);
         } else {
             out.push('.');
         }
@@ -185,17 +217,19 @@ impl<'a> VcfEncoder<'a> {
         self.append_filter_string(vc, out)?;
         out.push('\t');
 
-        // INFO. The TreeMap is the ordering: keys come out in ASCII order. The keys are borrowed
-        // from the record rather than cloned into the map, which is the same order over the same
-        // strings.
-        let mut info: BTreeMap<&str, String> = BTreeMap::new();
-        for (key, value) in &vc.attributes {
-            self.check_header(self.info_ids.contains(key.as_str()), key, "INFO", vc)?;
-            if let Some(text) = value.format() {
-                info.insert(key.as_str(), text);
-            }
+        // INFO. The TreeMap is the ordering: keys come out in ASCII order, the last value put for
+        // a key winning and a dropped one (`false`) not put at all. A stable sort of the borrowed
+        // entries is that map, without building it or copying a value.
+        for (key, _) in &vc.attributes {
+            self.check_header(self.ids.info_ids.contains(key.as_str()), key, "INFO", vc)?;
         }
-        self.write_info_string(&info, out);
+        let mut info: Vec<(&str, &Value)> = vc
+            .attributes
+            .iter()
+            .map(|(key, value)| (key.as_str(), value))
+            .collect();
+        info.sort_by(|a, b| a.0.cmp(b.0));
+        write_info_string(&info, out);
 
         // FORMAT and the sample columns.
         //
@@ -217,7 +251,12 @@ impl<'a> VcfEncoder<'a> {
         let keys = vc.calc_vcf_genotype_keys(!self.header.samples.is_empty());
         if !keys.is_empty() {
             for key in &keys {
-                self.check_header(self.format_ids.contains(key.as_str()), key, "FORMAT", vc)?;
+                self.check_header(
+                    self.ids.format_ids.contains(key.as_str()),
+                    key,
+                    "FORMAT",
+                    vc,
+                )?;
             }
             out.push('\t');
             for (index, key) in keys.iter().enumerate() {
@@ -251,7 +290,7 @@ impl<'a> VcfEncoder<'a> {
                 .map(String::as_str)
                 .collect();
             for f in &filters {
-                self.check_header(self.filter_ids.contains(f), f, "FILTER", vc)?;
+                self.check_header(self.ids.filter_ids.contains(*f), f, "FILTER", vc)?;
             }
             filters.sort_unstable();
             for (index, f) in filters.iter().enumerate() {
@@ -276,26 +315,6 @@ impl<'a> VcfEncoder<'a> {
     /// `VCFCompoundHeaderLine.validate` for every type but `Flag`, so the guard is reachable
     /// only for lines that are flags already. Verified against the oracle, which throws
     /// `Invalid count number, with fixed count the number should be 1 or higher` on the attempt.
-    fn write_info_string(&self, info: &BTreeMap<&str, String>, out: &mut String) {
-        if info.is_empty() {
-            out.push('.');
-            return;
-        }
-        let mut first = true;
-        for (key, value) in info {
-            if first {
-                first = false;
-            } else {
-                out.push(';');
-            }
-            out.push_str(key);
-            if !value.is_empty() {
-                out.push('=');
-                out.push_str(value);
-            }
-        }
-    }
-
     /// `appendGenotypeData`.
     ///
     /// The samples come from the **header**, in header order, not from the record. A record
@@ -312,10 +331,16 @@ impl<'a> VcfEncoder<'a> {
         let allele_index = build_allele_indices(vc);
         let has_gt = keys.iter().any(|k| k == "GT");
 
-        for sample in &self.header.samples {
+        let mut aligned = None;
+        for (index, sample) in self.header.samples.iter().enumerate() {
             out.push('\t');
             let owned;
-            let g = match vc.genotype(sample) {
+            let g = match vc.genotype_in(
+                &self.header.samples,
+                index,
+                self.ids.samples_unique,
+                &mut aligned,
+            ) {
                 Some(g) => g,
                 None => {
                     owned = Genotype::missing(sample, ploidy);
@@ -441,10 +466,50 @@ fn write_gt_field(
 /// first two decimals round to zero. QUAL 0.001 and QUAL 0 both print `0`, and QUAL 100000.0004
 /// prints `100000`. The format is lossy before the trim and the trim makes it look exact.
 pub fn format_qual_value(qual: f64) -> String {
-    let s = crate::jformat::format_fixed(qual, 2);
-    match s.strip_suffix(".00") {
-        Some(trimmed) => trimmed.to_string(),
-        None => s,
+    let mut out = String::new();
+    format_qual_value_into(qual, &mut out);
+    out
+}
+
+/// [`format_qual_value`], appended to `out`.
+pub fn format_qual_value_into(qual: f64, out: &mut String) {
+    let at = out.len();
+    crate::jformat::format_fixed_into(qual, 2, out);
+    if out[at..].ends_with(".00") {
+        out.truncate(out.len() - 3);
+    }
+}
+
+/// `writeInfoString` over the entries sorted by key: of each run of one key, the last that is not
+/// dropped; `.` when nothing is left.
+fn write_info_string(info: &[(&str, &Value)], out: &mut String) {
+    let mut first = true;
+    let mut start = 0;
+    while start < info.len() {
+        let key = info[start].0;
+        let end = start + info[start..].iter().take_while(|(k, _)| *k == key).count();
+        if let Some((_, value)) = info[start..end]
+            .iter()
+            .rev()
+            .find(|(_, value)| !matches!(value, Value::Bool(false)))
+        {
+            if !first {
+                out.push(';');
+            }
+            first = false;
+            out.push_str(key);
+            let at = out.len();
+            out.push('=');
+            value.format_into(out);
+            // An empty value (a flag) is the bare key.
+            if out.len() == at + 1 {
+                out.truncate(at);
+            }
+        }
+        start = end;
+    }
+    if first {
+        out.push('.');
     }
 }
 
@@ -493,6 +558,12 @@ impl VcfHeader {
             _ => false,
         })
     }
+}
+
+/// Whether `names` has no name twice.
+pub(crate) fn names_are_unique(names: &[String]) -> bool {
+    let mut seen = HashSet::with_capacity(names.len());
+    names.iter().all(|n| seen.insert(n.as_str()))
 }
 
 #[cfg(test)]

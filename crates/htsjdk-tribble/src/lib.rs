@@ -12,4 +12,5 @@ pub mod index;
 pub mod index_write;
 pub mod interval_list;
 pub mod tabix;
+pub mod tabix_reader;
 pub mod vcf;

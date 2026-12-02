@@ -30,8 +30,15 @@ use htsjdk_cram::negotiation::{
 };
 
 fn corpus() -> String {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/cram_negotiation.txt.gz");
+    corpus_of("cram_negotiation.txt.gz")
+}
+
+/// `cram_negotiation.txt.gz` is the dump under `-Dsamjdk.use_libdeflate=false`,
+/// `cram_negotiation_libdeflate.txt.gz` the same dump with libdeflate on, as 5.0.0 ships.
+fn corpus_of(file: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data")
+        .join(file);
     let file = std::fs::File::open(&path).expect("corpus");
     let mut text = String::new();
     flate2::read::GzDecoder::new(file)
@@ -267,4 +274,49 @@ fn the_data_series_table_is_fixed() {
         };
         assert_eq!(row[3], expected, "{}: parameters", row[0]);
     }
+}
+
+/// The data `CramNegotiationDump.compressor` trials, by label.
+fn trial_data(label: &str) -> Vec<u8> {
+    match label {
+        "empty" => Vec::new(),
+        "one-byte" => vec![0x41],
+        "all-the-same" => vec![0x41; 1000],
+        "two-symbols" => (0..1000)
+            .map(|i| if i % 2 == 0 { b'A' } else { b'C' })
+            .collect(),
+        "ascending" => (0..256).map(|i| i as u8).collect(),
+        "ascending-x4" => (0..1024).map(|i| i as u8).collect(),
+        "text" => b"the quick brown fox jumps over the lazy dog".to_vec(),
+        other => panic!("unknown trial {other}"),
+    }
+}
+
+/// With htsjdk 5.0.0's default deflater, libdeflate, the port's own GZIP and rANS Nx16 lengths are
+/// the reference's, and so is the choice they make. Under libdeflate a one-byte block goes to
+/// rANS Nx16, where the JDK's zlib keeps it on GZIP: the deflater moves the choice.
+#[test]
+fn the_default_deflater_trials_as_htsjdk_5_0_0_with_libdeflate() {
+    let corpus = corpus_of("cram_negotiation_libdeflate.txt.gz");
+    let mut compared = 0;
+    for row in rows(&corpus, "compressor") {
+        let data = trial_data(row[0]);
+        let gzip =
+            htsjdk_cram::gzip::compress_with(&data, 5, htsjdk_cram::gzip::Deflater::default());
+        let rans = htsjdk_cram::rans_nx16::compress(&data, 0);
+        assert_eq!(
+            (gzip.len().to_string(), rans.len().to_string()),
+            (row[2].to_string(), row[3].to_string()),
+            "lengths of {}",
+            row[0]
+        );
+        let chosen = if data.is_empty() {
+            Compressor::Gzip
+        } else {
+            trial_choice(gzip.len(), rans.len())
+        };
+        assert_eq!(chosen.name(), row[4], "choice for {}", row[0]);
+        compared += 1;
+    }
+    assert_eq!(compared, 7);
 }

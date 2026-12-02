@@ -10,7 +10,7 @@
 
 use crate::header::SamHeader;
 use crate::record::BamRecord;
-use crate::text::write_alignment;
+use crate::text::write_alignment_into;
 use crate::text_parse::{parse_line_with, ParseError, ValidationStringency};
 
 /// Writes a complete SAM text file.
@@ -31,18 +31,19 @@ pub fn write_sam(header: &SamHeader, records: &[BamRecord]) -> Option<String> {
         }
     };
     for (done, rec) in records.iter().enumerate() {
-        let line = write_alignment(
+        let before = out.len();
+        write_alignment_into(
             rec,
             name_of(rec.reference_index),
             name_of(rec.mate_reference_index),
+            &mut out,
         )?;
+        out.push('\n');
         // Room for the rest from the first line, and a quarter more. A page of it nothing writes
         // costs nothing, where growing by doubling would hold the old text and twice the new.
         if done == 0 {
-            out.reserve((line.len() + 1) * records.len() / 4 * 5);
+            out.reserve((out.len() - before) * records.len() / 4 * 5);
         }
-        out.push_str(&line);
-        out.push('\n');
     }
     Some(out)
 }

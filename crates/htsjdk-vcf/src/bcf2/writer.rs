@@ -631,6 +631,8 @@ pub struct Bcf2Writer {
     last_lazy: Option<(std::sync::Arc<LazyHeader>, bool)>,
     own_lazy_header: LazyHeader,
     fields: FieldIndex,
+    /// Whether no sample is named twice, for [`VariantContext::genotype_in`].
+    samples_unique: bool,
 }
 
 impl Bcf2Writer {
@@ -721,6 +723,7 @@ impl Bcf2Writer {
             id_lines: id_lines(&sorted.lines),
         };
         Ok(Self {
+            samples_unique: crate::encoder::names_are_unique(&sorted.samples),
             header: sorted,
             do_not_write_genotypes,
             contig_dictionary,
@@ -893,15 +896,21 @@ impl Bcf2Writer {
         // The block cannot be copied, so the genotypes are reached: a deferred one is parsed here.
         vc.genotypes.try_peek()?;
         let fields = vc.calc_vcf_genotype_keys(!self.header.samples.is_empty());
+        let mut aligned = None;
         for field in &fields {
             let Some(mut writer) = self.genotypes_writers.remove(field) else {
                 return Err(unexpected_field(vc, field, "FORMAT"));
             };
             let result = (|| {
                 writer.start(&mut self.encoder, vc, &mut self.gt)?;
-                for name in &self.header.samples {
+                for (index, name) in self.header.samples.iter().enumerate() {
                     let missing;
-                    let g = match vc.genotype(name) {
+                    let g = match vc.genotype_in(
+                        &self.header.samples,
+                        index,
+                        self.samples_unique,
+                        &mut aligned,
+                    ) {
                         Some(g) => g,
                         None => {
                             if writer.n_values_per_genotype < 0 {

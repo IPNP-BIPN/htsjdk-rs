@@ -286,10 +286,9 @@ impl Inflater {
         unsafe { self.inflate_raw(deflated, out.as_mut_ptr(), out.len()) }
     }
 
-    /// [`Self::inflate`] into a vector's spare capacity, whose size is the declared size.
-    pub(crate) fn inflate_vec(&mut self, deflated: &[u8], out: &mut Vec<u8>) -> bool {
-        debug_assert!(out.is_empty());
-        let size = out.capacity();
+    /// [`Self::inflate`] of `size` bytes into an empty vector's spare capacity.
+    pub(crate) fn inflate_vec(&mut self, deflated: &[u8], out: &mut Vec<u8>, size: usize) -> bool {
+        assert!(out.is_empty() && out.capacity() >= size);
         // SAFETY: the capacity is `size` bytes of writable memory, and `set_len` follows only an
         // answer that wrote every one of them.
         unsafe {

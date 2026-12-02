@@ -306,8 +306,33 @@ pub fn linear_index_minimum_offset(entries: &[u64], start_pos: i32) -> u64 {
 /// `None` where htsjdk answers `null`: either the region converts to nothing, or no bin in it holds
 /// a chunk. Its caller treats both as an empty span, and the distinction is kept here because the
 /// two are different questions and a future caller may want to tell them apart.
+///
+/// One query, with nothing kept: a long bin list is binary-searched when it is in bin order (every
+/// `.bai` htsjdk writes) and scanned otherwise. A caller with many queries against one reference
+/// builds a [`BinLookup`] once instead.
 pub fn chunks_overlapping(
     bins: &[crate::index::Bin],
+    linear_index: &[u64],
+    start_pos: i32,
+    end_pos: i32,
+) -> Option<Vec<Chunk>> {
+    // A short list is scanned faster than it is checked for order.
+    if bins.len() > 64 && bins.is_sorted_by_key(|bin| bin.bin_number) {
+        // The first of equal numbers, as the scan's `find` answers.
+        let find = |n: i32| {
+            let at = bins.partition_point(|bin| bin.bin_number < n);
+            bins.get(at).filter(|bin| bin.bin_number == n)
+        };
+        collect_chunks(find, linear_index, start_pos, end_pos)
+    } else {
+        let find = |n: i32| bins.iter().find(|bin| bin.bin_number == n);
+        collect_chunks(find, linear_index, start_pos, end_pos)
+    }
+}
+
+/// `getChunksOverlapping` over any way of finding a bin by its number.
+fn collect_chunks<'a>(
+    find: impl Fn(i32) -> Option<&'a crate::index::Bin>,
     linear_index: &[u64],
     start_pos: i32,
     end_pos: i32,
@@ -316,7 +341,7 @@ pub fn chunks_overlapping(
     let mut chunks = Vec::new();
     for bin_number in overlapping {
         // The bin list is sparse: htsjdk indexes an array by bin number and skips the nulls.
-        if let Some(bin) = bins.iter().find(|bin| bin.bin_number == bin_number) {
+        if let Some(bin) = find(bin_number) {
             chunks.extend(bin.chunks.iter().copied());
         }
     }
@@ -329,12 +354,124 @@ pub fn chunks_overlapping(
     ))
 }
 
+/// One reference's bins by bin number, as `BinningIndexContent` holds them in an array: built once
+/// (O(bins)), then each query reaches its candidate bins directly rather than searching for them.
+#[derive(Debug, Clone)]
+pub struct BinLookup<'a> {
+    bins: &'a [crate::index::Bin],
+    /// One past the index in `bins` of the first bin of each number, zero for none.
+    slot: Vec<u32>,
+}
+
+impl<'a> BinLookup<'a> {
+    pub fn new(bins: &'a [crate::index::Bin]) -> Self {
+        let mut slot = vec![0u32; MAX_BINS];
+        for (index, bin) in bins.iter().enumerate() {
+            // A number outside the scheme is no candidate of any region, so it needs no slot.
+            if let Some(s) = usize::try_from(bin.bin_number)
+                .ok()
+                .and_then(|n| slot.get_mut(n))
+            {
+                if *s == 0 {
+                    *s = index as u32 + 1;
+                }
+            }
+        }
+        BinLookup { bins, slot }
+    }
+
+    /// The first bin of that number, as [`chunks_overlapping`]'s search answers.
+    pub fn get(&self, bin_number: i32) -> Option<&'a crate::index::Bin> {
+        let s = *self.slot.get(usize::try_from(bin_number).ok()?)?;
+        (s != 0).then(|| &self.bins[s as usize - 1])
+    }
+
+    /// [`chunks_overlapping`] against these bins.
+    pub fn chunks_overlapping(
+        &self,
+        linear_index: &[u64],
+        start_pos: i32,
+        end_pos: i32,
+    ) -> Option<Vec<Chunk>> {
+        collect_chunks(|n| self.get(n), linear_index, start_pos, end_pos)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn vfp(block: u64, offset: u16) -> u64 {
         (block << 16) | offset as u64
+    }
+
+    /// The search, the scan and the lookup answer the same chunks: bins in order, shuffled, and
+    /// with a number held twice (where the first one wins), over regions small and open.
+    #[test]
+    fn every_bin_search_answers_the_chunks_the_scan_answers() {
+        use crate::index::Bin;
+        let scan = |bins: &[Bin], linear: &[u64], s: i32, e: i32| {
+            let mut chunks = Vec::new();
+            for n in region_to_bins(s, e)? {
+                if let Some(bin) = bins.iter().find(|b| b.bin_number == n) {
+                    chunks.extend(bin.chunks.iter().copied());
+                }
+            }
+            (!chunks.is_empty())
+                .then(|| optimize_chunk_list(&chunks, linear_index_minimum_offset(linear, s)))
+        };
+        let mut seed = 7u64;
+        let mut next = |bound: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % bound
+        };
+        let mut sorted: Vec<Bin> = Vec::new();
+        for n in 0..MAX_BINS as i32 {
+            if next(8) == 0 {
+                let end = vfp(n as u64, 10 + next(100) as u16);
+                sorted.push(Bin {
+                    bin_number: n,
+                    chunks: vec![Chunk {
+                        start: vfp(n as u64, 0),
+                        end,
+                    }],
+                });
+            }
+        }
+        sorted.push(Bin {
+            bin_number: 99_999,
+            chunks: vec![Chunk { start: 1, end: 2 }],
+        });
+        let mut shuffled = sorted.clone();
+        for i in (1..shuffled.len()).rev() {
+            shuffled.swap(i, next(i as u64 + 1) as usize);
+        }
+        let mut twice = sorted.clone();
+        twice.insert(
+            5,
+            Bin {
+                bin_number: twice[5].bin_number,
+                chunks: vec![Chunk {
+                    start: vfp(1, 1),
+                    end: vfp(1, 2),
+                }],
+            },
+        );
+        let linear: Vec<u64> = (0..20_000u64).map(|i| vfp(i, 0)).collect();
+        for bins in [&sorted, &shuffled, &twice] {
+            let lookup = BinLookup::new(bins);
+            for _ in 0..60 {
+                let s = 1 + next(300_000_000) as i32;
+                let e = if next(10) == 0 {
+                    0
+                } else {
+                    s + next(2_000_000) as i32
+                };
+                let want = scan(bins, &linear, s, e);
+                assert_eq!(chunks_overlapping(bins, &linear, s, e), want);
+                assert_eq!(lookup.chunks_overlapping(&linear, s, e), want);
+            }
+        }
     }
 
     #[test]

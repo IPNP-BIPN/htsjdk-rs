@@ -314,6 +314,7 @@ pub fn bisulfite_bases_equal(negative_strand: bool, read: u8, reference: u8) -> 
 /// htsjdk wraps the whole loop in `try { } catch (Exception e)` and rethrows as `SAMException`,
 /// which turns an out-of-range reference into an error rather than a silent wrong answer. Here
 /// that is the slice index panicking, which has the same effect and the same cause.
+#[inline]
 pub fn count_mismatches(
     read_bases: &[u8],
     blocks: &[crate::alignment_block::AlignmentBlock],

@@ -230,6 +230,22 @@ pub fn write_alignment(
     reference_name: &str,
     mate_reference_name: &str,
 ) -> Option<String> {
+    // Bases, qualities, the name and room for the rest, so the line is seldom grown.
+    let mut out = String::with_capacity(2 * rec.read_bases.len() + rec.read_name.len() + 192);
+    write_alignment_into(rec, reference_name, mate_reference_name, &mut out)?;
+    Some(out)
+}
+
+/// [`write_alignment`] appended onto `out`, with no string of its own per record or per field.
+///
+/// On `None` (a tag htsjdk refuses to write) `out` holds part of the line; the caller discards it,
+/// as [`crate::sam_file::write_sam`] does with the whole text.
+pub fn write_alignment_into(
+    rec: &BamRecord,
+    reference_name: &str,
+    mate_reference_name: &str,
+    out: &mut String,
+) -> Option<()> {
     // The text a SAM line had where the record holds none: 5.0.0 writes it back as read.
     let text = rec.sam_text.as_deref();
     let reference_name = match text.and_then(|t| t.reference_name.as_deref()) {
@@ -240,12 +256,6 @@ pub fn write_alignment(
         Some(name) if rec.mate_reference_index < 0 => name,
         _ => mate_reference_name,
     };
-    let cigar = match text.and_then(|t| t.cigar.as_deref()) {
-        Some(cigar) if rec.cigar.elements.is_empty() => cigar.to_string(),
-        _ => rec.cigar.to_text(),
-    };
-    // Bases, qualities, the name and room for the rest, so the line is seldom grown.
-    let mut out = String::with_capacity(2 * rec.read_bases.len() + rec.read_name.len() + 192);
     out.push_str(&rec.read_name);
     out.push(FIELD_SEPARATOR);
     write!(out, "{}", rec.flags).expect("a String takes any text");
@@ -256,7 +266,19 @@ pub fn write_alignment(
     out.push(FIELD_SEPARATOR);
     write!(out, "{}", rec.mapping_quality).expect("a String takes any text");
     out.push(FIELD_SEPARATOR);
-    out.push_str(&cigar);
+    match text.and_then(|t| t.cigar.as_deref()) {
+        Some(cigar) if rec.cigar.elements.is_empty() => out.push_str(cigar),
+        // `Cigar::to_text`, without its string.
+        _ => {
+            if rec.cigar.elements.is_empty() {
+                out.push('*');
+            }
+            for e in &rec.cigar.elements {
+                write!(out, "{}{}", e.length, e.op.to_char() as char)
+                    .expect("a String takes any text");
+            }
+        }
+    }
     out.push(FIELD_SEPARATOR);
     // htsjdk compares the two names by *reference identity*, with a comment noting the strings
     // are interned. Comparing by value gives the same answer for any record whose names came
@@ -274,30 +296,30 @@ pub fn write_alignment(
     if rec.read_bases.is_empty() {
         out.push_str(NULL_SEQUENCE_STRING);
     } else {
-        push_chars(&mut out, &rec.read_bases);
+        push_chars(out, &rec.read_bases);
     }
     out.push(FIELD_SEPARATOR);
     if rec.base_qualities.is_empty() {
         out.push_str(NULL_QUALS_STRING);
     } else {
-        push_fastq_qualities(&mut out, &rec.base_qualities);
+        push_fastq_qualities(out, &rec.base_qualities);
     }
     // Straight from the block where it can say the list's order: the list is a String per Z tag.
     match rec.tags.in_block_order() {
         Some(tags) => {
             for (tag, ty, bytes) in tags {
                 out.push(FIELD_SEPARATOR);
-                push_block_tag(&mut out, tag, ty, bytes)?;
+                push_block_tag(out, tag, ty, bytes)?;
             }
         }
         None => {
             for (tag, value) in rec.tags.decoded().iter() {
                 out.push(FIELD_SEPARATOR);
-                push_tag(&mut out, *tag, value)?;
+                push_tag(out, *tag, value)?;
             }
         }
     }
-    Some(out)
+    Some(())
 }
 
 /// Decodes bases the way a SAM reader must, which is **not** what a BAM decoder produces.

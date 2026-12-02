@@ -24,6 +24,10 @@
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+// CPU and peak RSS per op, shared by every bench binary.
+#[path = "../../../../tools/benchmark/bench_usage.rs"]
+mod bench_usage;
+
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -51,14 +55,18 @@ impl Bench {
 
     fn time<T>(&self, name: &str, mut f: impl FnMut() -> T) -> T {
         let out = f();
+        let mut usage = bench_usage::Usage::default();
         for run in 0..self.reps {
+            let began = bench_usage::Usage::begin();
             let start = Instant::now();
             let answer = std::hint::black_box(f());
             let seconds = start.elapsed().as_secs_f64();
+            usage.end(began);
             // The answer is freed after the clock stops, as the JVM's collector frees htsjdk's later.
             drop(answer);
             println!("rust_{name}_run{run}_secs={:.6}", seconds);
         }
+        usage.print(name, self.reps);
         out
     }
 
@@ -283,6 +291,12 @@ fn codecs(b: &Bench, records: &[BamRecord]) {
     let unnx = |_, x: &[u8]| rans_nx16::uncompress(x).expect("decompresses");
     codec(b, "ransnx16_o0", &quality_blocks, &nx0, &unnx);
     codec(b, "ransnx16_o1", &quality_blocks, &nx1, &unnx);
+    // The 32-state order-1 stream, alone and under run-length coding: what samtools writes for
+    // qualities in CRAM 3.1, and the path the vector decoder takes.
+    let nx5 = |_, x: &[u8]| rans_nx16::compress(x, 0x05);
+    let nx45 = |_, x: &[u8]| rans_nx16::compress(x, 0x45);
+    codec(b, "ransnx16_o1x32", &quality_blocks, &nx5, &unnx);
+    codec(b, "ransnx16_o1x32_rle", &quality_blocks, &nx45, &unnx);
 
     let range0 = |_, x: &[u8]| range::compress(x, 0).expect("compresses");
     let range1 = |_, x: &[u8]| range::compress(x, 1).expect("compresses");

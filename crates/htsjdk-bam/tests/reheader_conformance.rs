@@ -10,7 +10,7 @@
 use std::io::Read;
 
 use htsjdk_bam::reader::BamReader;
-use htsjdk_bam::reheader::reheader_bam;
+use htsjdk_bam::reheader::reheader_bam_with;
 
 fn golden_text() -> String {
     let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/bam_reheader.txt.gz");
@@ -91,7 +91,13 @@ fn every_reheader_case_is_byte_identical() {
             header.add_comment(c);
         }
 
-        let out = reheader_bam(&header, &case.input).expect("reheader");
+        let out = reheader_bam_with(
+            &header,
+            &case.input,
+            htsjdk_bgzf::DEFAULT_COMPRESSION_LEVEL,
+            htsjdk_bgzf::Deflater::Jdk,
+        )
+        .expect("reheader");
         assert_eq!(
             out.len(),
             case.reheadered.len(),

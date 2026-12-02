@@ -301,6 +301,22 @@ pub struct TabixIndex {
 }
 
 impl TabixIndex {
+    /// The index of a file written through stand-in pointers
+    /// (`BgzfWriter::logical_file_pointer`), with each mapped to the real one by `resolve`
+    /// (`BgzfWriter::resolve_file_pointer`). The map must be strictly increasing, so every choice
+    /// the builder made on the stand-ins is the one it would have made on the real pointers.
+    pub fn resolve_pointers(&mut self, resolve: impl Fn(u64) -> u64) {
+        for content in self.indices.iter_mut().flatten() {
+            for chunk in content.bins.iter_mut().flat_map(|bin| &mut bin.chunks) {
+                chunk.start = resolve(chunk.start);
+                chunk.end = resolve(chunk.end);
+            }
+            for entry in &mut content.linear_index {
+                *entry = resolve(*entry as u64) as i64;
+            }
+        }
+    }
+
     /// `TabixIndex.write`: the little-endian body, before it is block compressed.
     pub fn write_body(&self) -> Vec<u8> {
         let mut out = Vec::new();
@@ -357,11 +373,11 @@ impl TabixIndex {
     /// part of the file: `close` writes it, and a reader that checks termination refuses a file
     /// without it.
     ///
-    /// The deflater is htsjdk's own, which is the JDK's. A caller running under GATK writes the
+    /// The deflater is htsjdk's own, libdeflate in 5.0.0. A caller running under GATK writes the
     /// same body through [`Self::write_with`], because GATK replaces the static factory and every
     /// byte after the framing differs.
     pub fn write(&self) -> Vec<u8> {
-        self.write_with(Deflater::Jdk)
+        self.write_with(Deflater::default())
     }
 
     /// The same file with the deflater named. See [`htsjdk_bgzf::Deflater`].

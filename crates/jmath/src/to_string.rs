@@ -296,8 +296,10 @@ fn free_format(value: &Binary) -> (Vec<u8>, i32) {
     // implicit bit; a subnormal one is any single set bit.
     let narrow = f.is_power_of_two() && (f == 1u64 << value.precision || value.subnormal);
     let k = estimate_exp10(f, e);
-    // Point 5 is applied only up to the overflow limit, and only for a non-negative estimate.
-    let overflow_applies = value.unbiased <= value.overflow_limit && k >= 0;
+    // Point 5 is applied only up to the overflow limit, and only where it can fire: `r + m` stays
+    // below `11 * s`, so `(r + m) * 2 * 10^k >= s * 2^(63 + k)` needs `22 * 5^k >= 2^63`, which
+    // first holds at k = 26. Below that the test is skipped, and its big integer with it.
+    let overflow_applies = value.unbiased <= value.overflow_limit && k >= OVERFLOW_MIN_EXP10;
 
     // Every quantity stays below `11 * s` in the loop, so a scale under 2^122 runs in `u128`.
     // `if let Some(..) = .. else ..`: the `u128` route when it fits, the big integer otherwise.
@@ -328,6 +330,9 @@ fn free_format(value: &Binary) -> (Vec<u8>, i32) {
     exp10 -= leading as i32;
     (strip_trailing_zeros(digits), exp10)
 }
+
+/// The smallest estimate at which point 5's test is made; see [`free_format`].
+const OVERFLOW_MIN_EXP10: i32 = 25;
 
 /// The starting `(r, s, m)`: `r / s` is the value and `m / s` half the gap to a neighbour, all
 /// scaled by two so that half an ulp is an integer, and by `10^k` on whichever side keeps them
@@ -710,5 +715,35 @@ mod tests {
         assert_eq!(float_to_string(f32::from_bits(1)), "1.4E-45");
         assert_eq!(float_to_string(0.1), "0.1");
         assert_eq!(float_to_string(f32::MAX), "3.4028235E38");
+    }
+
+    /// Point 5's test never fires below `OVERFLOW_MIN_EXP10`, so skipping it there changes no
+    /// digit: random doubles of every exponent from 10^0 up, generated with and without it.
+    #[test]
+    fn the_overflow_test_cannot_fire_below_its_threshold() {
+        let (mut state, mut checked) = (7u64, 0);
+        for _ in 0..200_000 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            // Exponents from 1 to about 10^26, significands anywhere.
+            let biased = 1023 + (state >> 58) as i32 * 87 / 63;
+            let bits = ((biased as u64) << 52) | (state >> 12 & ((1u64 << 52) - 1));
+            let value = f64::from_bits(bits);
+            let f = (bits & ((1u64 << 52) - 1)) | (1u64 << 52);
+            let e = biased - 1075;
+            let k = estimate_exp10(f, e);
+            if !(0..=OVERFLOW_MIN_EXP10).contains(&k) || (52..=62).contains(&(biased - 1023)) {
+                continue;
+            }
+            let narrow = f == 1u64 << 52;
+            let (r, s, m) = scaled_big(f, e, narrow, k);
+            let threshold = (s.shl(63 + k as u32), k as u32);
+            let with = generate(r, s, m, Some(&threshold), k);
+            let without = generate(r, s, m, None, k);
+            assert_eq!(with, without, "{value:e}");
+            checked += 1;
+        }
+        assert!(checked > 100_000, "{checked}");
     }
 }

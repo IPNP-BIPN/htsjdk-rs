@@ -261,7 +261,13 @@ fn every_file_is_byte_identical_to_htsjdks() {
             .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap())
             .collect();
 
-        let mut w = BamWriter::new(Vec::new(), header).unwrap();
+        let mut w = BamWriter::with_compression(
+            Vec::new(),
+            header,
+            htsjdk_bgzf::DEFAULT_COMPRESSION_LEVEL,
+            htsjdk_bgzf::Deflater::Jdk,
+        )
+        .unwrap();
         for r in records {
             w.write(r).unwrap();
         }

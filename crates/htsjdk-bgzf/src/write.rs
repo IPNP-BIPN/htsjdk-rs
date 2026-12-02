@@ -6,7 +6,7 @@
 //! replaces it: everything it writes without `--use-jdk-deflater` is Intel's GKL and not the JDK's
 //! zlib. The framing is identical either way and the bytes are not, so a writer that only knew one
 //! of them could reproduce htsjdk's own output and none of GATK's. [`Deflater`] is that choice,
-//! and [`Deflater::Jdk`] is the default because it is htsjdk's.
+//! and [`Deflater::Libdeflate`] is the default because it is what htsjdk 5.0.0's factory returns.
 //!
 //! Ported from htsjdk 4.2.0
 //! `src/main/java/htsjdk/samtools/util/BlockCompressedOutputStream.java`
@@ -31,9 +31,8 @@ use crate::{
 /// Which implementation deflates a block, which decides its bytes and nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Deflater {
-    /// `java.util.zip.Deflater`, which is htsjdk's own default and what `--use-jdk-deflater` asks
-    /// for.
-    #[default]
+    /// `java.util.zip.Deflater`: htsjdk's factory when libdeflate's native library does not load
+    /// or `samjdk.use_libdeflate` is false.
     Jdk,
     /// Intel's GKL, which GATK installs as the default factory: zlib 1.2.13 carrying Intel's
     /// `deflate_medium` patch above level two, and ISA-L igzip at one and two.
@@ -42,7 +41,8 @@ pub enum Deflater {
     /// libdeflate v1.25, which htsjdk 5.0.0's own `DeflaterFactory` returns whenever its native
     /// library loads (`samjdk.use_libdeflate`, true by default). So it is what Picard 3.5.0 writes
     /// with `USE_JDK_DEFLATER=true`, despite the name: that argument only stops Picard installing
-    /// GKL, and the factory left in place is htsjdk's.
+    /// GKL, and the factory left in place is htsjdk's. The default, as it is htsjdk's.
+    #[default]
     Libdeflate,
 }
 
@@ -142,7 +142,7 @@ fn deflate_payload(
     compressed.clear();
     compressed.reserve(COMPRESSED_BUFFER_SIZE);
     let fits = match deflater {
-        Deflater::Jdk if level == 0 => {
+        Deflater::Jdk | Deflater::Gkl if level == 0 => {
             compressed.extend_from_slice(&gkl_deflate::stored(input));
             true
         }
@@ -161,16 +161,12 @@ fn deflate_payload(
             compressed.len() < COMPRESSED_BUFFER_SIZE
         }
         Deflater::Gkl => {
-            if level >= 3 {
-                states
-                    .gkl
-                    .get_or_insert_with(|| {
-                        ReusableDeflater::new(level as usize, Flavour::Gkl { sse42: true })
-                    })
-                    .deflate_into(input, compressed);
-            } else {
-                *compressed = gkl_deflate::deflate_gkl(input, level as usize);
-            }
+            states
+                .gkl
+                .get_or_insert_with(|| {
+                    ReusableDeflater::new(level as usize, Flavour::Gkl { sse42: true })
+                })
+                .deflate_into(input, compressed);
             // htsjdk asks the deflater whether it finished, having given it an output array of
             // exactly `COMPRESSED_BUFFER_SIZE` bytes. A deflater handed a vector never runs
             // out, so the same question is asked of the length: output that would have filled
@@ -244,8 +240,9 @@ fn deflate_on_worker(
 ///
 /// What the queue costs is [`file_pointer`](Self::file_pointer), whose block address is the sum
 /// of every compressed block before it. It drains the queue before answering, so it stays exact,
-/// and a caller that asks for it on every record (an indexing BAM writer) gets serial throughput
-/// back rather than a wrong offset.
+/// and a caller that asks for it on every record gets serial throughput back rather than a wrong
+/// offset. One that only needs the pointers later (an indexing BAM writer) asks for
+/// [`logical_file_pointer`](Self::logical_file_pointer) instead and resolves them at the end.
 pub struct BgzfWriter<W: Write> {
     inner: W,
     buffer: Vec<u8>,
@@ -272,6 +269,33 @@ pub struct BgzfWriter<W: Write> {
     gathered: Vec<GatheredBlock>,
     /// One block as it goes out, so that it is one write rather than four.
     frame: Vec<u8>,
+    /// The start address of every block from the first [`logical_file_pointer`] on, the block
+    /// being filled last; empty until that first call.
+    ///
+    /// shortcut: 8 bytes per block kept until finish (~40 MB per 100 GB BAM); resolve per
+    /// reference if that ever matters.
+    ///
+    /// [`logical_file_pointer`]: Self::logical_file_pointer
+    addresses: Vec<u64>,
+}
+
+/// The answer for a block in flight. A writer on one of rayon's own workers runs pool jobs while
+/// it waits, its blocks among them: blocking there would deadlock a one-thread pool, or a pool
+/// whose every worker is a writer waiting.
+fn wait_for(
+    answer: &mpsc::Receiver<io::Result<DeflatedBlock>>,
+) -> Option<io::Result<DeflatedBlock>> {
+    loop {
+        match answer.try_recv() {
+            Ok(deflated) => return Some(deflated),
+            Err(mpsc::TryRecvError::Disconnected) => return None,
+            Err(mpsc::TryRecvError::Empty) => match rayon::yield_now() {
+                Some(rayon::Yield::Executed) => {}
+                // Off the pool, or nothing left to run here: the block is on another worker.
+                _ => return answer.recv().ok(),
+            },
+        }
+    }
 }
 
 /// A block waiting for its worker, and where to send the answer.
@@ -291,7 +315,7 @@ impl<W: Write> BgzfWriter<W> {
     }
 
     pub fn with_level(inner: W, level: u32) -> Self {
-        Self::with_deflater(inner, level, Deflater::Jdk)
+        Self::with_deflater(inner, level, Deflater::default())
     }
 
     /// The same writer with the deflater named, which is the only thing that differs between
@@ -319,6 +343,7 @@ impl<W: Write> BgzfWriter<W> {
             spare: Vec::new(),
             gathered: Vec::new(),
             frame: Vec::new(),
+            addresses: Vec::new(),
         }
     }
 
@@ -385,6 +410,9 @@ impl<W: Write> BgzfWriter<W> {
         }
         let gathered = std::mem::take(&mut self.gathered);
         let (level, deflater) = (self.level, self.deflater);
+        // Measured against writer-owned threads sleeping on a channel (with and without a
+        // USER_INITIATED QoS on macOS): those retire 1% fewer instructions and cost 4-7% more
+        // user+sys CPU at 4 and 16 threads on a BAM write, the wake-ups dearer than rayon's spin.
         rayon::spawn(move || {
             for GatheredBlock {
                 block,
@@ -411,7 +439,7 @@ impl<W: Write> BgzfWriter<W> {
         }
         while let Some(oldest) = self.in_flight.front() {
             let deflated = if all || self.in_flight.len() > self.max_in_flight {
-                oldest.recv().ok()
+                wait_for(oldest)
             } else {
                 match oldest.try_recv() {
                     Ok(deflated) => Some(deflated),
@@ -471,6 +499,9 @@ impl<W: Write> BgzfWriter<W> {
             .extend_from_slice(&(uncompressed_size as u32).to_le_bytes());
         self.inner.write_all(&self.frame)?;
         self.block_address += total as u64;
+        if !self.addresses.is_empty() {
+            self.addresses.push(self.block_address);
+        }
         Ok(total)
     }
 
@@ -492,6 +523,40 @@ impl<W: Write> BgzfWriter<W> {
             vfp::make_file_pointer(self.block_address, self.buffer.len() as u32)
                 .expect("block offset is bounded by the uncompressed block size"),
         )
+    }
+
+    /// A stand-in for [`file_pointer`](Self::file_pointer) that does not wait for the blocks in
+    /// flight: the block is named by its sequence number rather than its address, and
+    /// [`resolve_file_pointer`](Self::resolve_file_pointer) turns it into the real pointer once
+    /// that block is written.
+    ///
+    /// Block `n` (counted from the first call) is address `2 * (n + 1)`. The map to real pointers
+    /// is strictly increasing, so every comparison a BAM index makes answers the same; the stride
+    /// of two keeps `are_in_same_or_adjacent_blocks` (`b1 + 1 == b2`) false across blocks, as it
+    /// is for byte offsets; and starting at two leaves 0 and -1 free for the index's fillers.
+    pub fn logical_file_pointer(&mut self) -> io::Result<u64> {
+        if self.addresses.is_empty() {
+            self.drain()?;
+            self.addresses.push(self.block_address);
+        }
+        let seq = (self.addresses.len() - 1 + self.in_flight.len()) as u64;
+        Ok(
+            vfp::make_file_pointer(2 * (seq + 1), self.buffer.len() as u32)
+                .expect("block offset is bounded by the uncompressed block size"),
+        )
+    }
+
+    /// The real virtual file pointer for one [`logical_file_pointer`](Self::logical_file_pointer)
+    /// returned, whose block must have been written ([`finish`](Self::finish) writes them all).
+    /// 0 is no block and is returned as it is.
+    pub fn resolve_file_pointer(&self, logical: u64) -> u64 {
+        let block = vfp::block_address(logical);
+        if block == 0 {
+            return logical;
+        }
+        let address = self.addresses[(block / 2 - 1) as usize];
+        vfp::make_file_pointer(address, vfp::block_offset(logical) as u32)
+            .expect("a written block's address fits a virtual file pointer")
     }
 
     /// Flushes any buffered data and appends the BGZF terminator block, as
@@ -620,7 +685,8 @@ mod tests {
             .copied()
             .collect();
 
-        let mut jdk = BgzfWriter::new(Vec::new());
+        let mut jdk =
+            BgzfWriter::with_deflater(Vec::new(), DEFAULT_COMPRESSION_LEVEL, Deflater::Jdk);
         jdk.write_all(&payload).unwrap();
         let jdk = jdk.into_inner().unwrap();
 
@@ -760,7 +826,8 @@ mod tests {
             }
         }
 
-        let mut jdk = BgzfWriter::new(Vec::new());
+        let mut jdk =
+            BgzfWriter::with_deflater(Vec::new(), DEFAULT_COMPRESSION_LEVEL, Deflater::Jdk);
         jdk.write_all(&text).unwrap();
         let mut libdeflate =
             BgzfWriter::with_deflater(Vec::new(), DEFAULT_COMPRESSION_LEVEL, Deflater::Libdeflate);
@@ -826,17 +893,23 @@ mod tests {
             (writer.into_inner().unwrap(), pointers)
         }
 
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(8)
-            .build()
-            .unwrap();
+        let pools: Vec<_> = [1, 4, 8]
+            .map(|threads| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap()
+            })
+            .into();
         for deflater in [Deflater::Jdk, Deflater::Gkl, Deflater::Libdeflate] {
             for level in 0..=9 {
                 let serial = write(&payload, level, deflater, false);
+                let pool = &pools[level as usize % pools.len()];
                 let parallel = pool.install(|| write(&payload, level, deflater, true));
                 assert!(
                     serial.0 == parallel.0,
-                    "{deflater:?} level {level}: the parallel writer's bytes differ"
+                    "{deflater:?} level {level}, {} threads: the parallel writer's bytes differ",
+                    pool.current_num_threads()
                 );
                 assert_eq!(
                     serial.1, parallel.1,
@@ -849,5 +922,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Writers on rayon's own workers finish, however few workers there are: one writer on a
+    /// one-thread pool, and four writers at once on a two-thread pool, every worker a writer.
+    #[test]
+    fn writers_on_the_pool_s_own_workers_do_not_deadlock() {
+        let payload: Vec<u8> = (0..3_000_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let serial = {
+            let mut writer = BgzfWriter::new(Vec::new()).parallel(false);
+            writer.write_all(&payload).unwrap();
+            writer.into_inner().unwrap()
+        };
+        let (done, finished) = mpsc::channel();
+        let expected = serial.clone();
+        std::thread::spawn(move || {
+            let write = || {
+                let mut writer = BgzfWriter::new(Vec::new()).parallel(true);
+                writer.write_all(&payload).unwrap();
+                writer.into_inner().unwrap()
+            };
+            let one = rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .unwrap();
+            assert!(one.install(write) == expected, "one thread");
+            let two = rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .build()
+                .unwrap();
+            let all: Vec<Vec<u8>> = two.install(|| {
+                use rayon::prelude::*;
+                (0..4).into_par_iter().map(|_| write()).collect()
+            });
+            assert!(all.iter().all(|bytes| *bytes == expected), "four writers");
+            done.send(()).unwrap();
+        });
+        finished
+            .recv_timeout(std::time::Duration::from_secs(120))
+            .expect("the writers finished");
     }
 }
