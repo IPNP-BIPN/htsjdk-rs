@@ -102,7 +102,7 @@ pub fn block_copy(
         skip_header,
         skip_terminator,
         DEFAULT_COMPRESSION_LEVEL,
-        Deflater::Jdk,
+        Deflater::default(),
     )
 }
 
@@ -233,7 +233,7 @@ pub fn reheader_bam(new_header: &SamHeader, input_bam: &[u8]) -> Result<Vec<u8>,
         new_header,
         input_bam,
         DEFAULT_COMPRESSION_LEVEL,
-        Deflater::Jdk,
+        Deflater::default(),
     )
 }
 

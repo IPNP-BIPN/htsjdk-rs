@@ -52,7 +52,7 @@ divergence from the oracle in its own right (see the last section).
 | CRAMs written readable by htsjdk 4.x (empty blocks RAW, not GZIP) | #1838 | b | |
 | A CRAM labelled 3.0 holds no 3.1 codecs (FAST profile); valid 3.0 from a default strategy | #1838, #1936 | b | |
 | Mate template lengths derived and stored as htslib does | #1843 | b | |
-| Unsigned `B` arrays keep their type through CRAM; bytes 0x80–0xFF in read names and tags kept | #1843, #1840 | b ⚑ | #298 took it; reverted to 5.0.0: arrays signed, a `Z` tag char past 0x7F `?`. Read names past 0x7F not matched: see the last section |
+| Unsigned `B` arrays keep their type through CRAM; bytes 0x80–0xFF in read names and tags kept | #1843, #1840 | b ⚑ | #298 took it; reverted to 5.0.0: arrays signed, a `Z` tag char past 0x7F `?`. Read names past 0x7F as 5.0.0 (`cram-name-tokeniser`) |
 | CRAM NM counts every inserted base; bases past the reference end kept with NM and MD | #1850 | b | |
 | CRAM reading matches samtools for MD past the reference end, `cF`, unpaired PNEXT | #1850, #1887 | b | |
 | The CRAM writer keeps an unpaired read's pair/mate flags and PNEXT | #1887 | b ⚑ | #298 took it; reverted to 5.0.0: 0x2, 0x8, 0x20, 0x40, RNEXT and PNEXT dropped |
@@ -64,7 +64,7 @@ divergence from the oracle in its own right (see the last section).
 | CRAM quality scores with a byte-array HUFFMAN encoding can be read | #1854 | b | #290 took it; reverted to 5.0.0: `Encoding not found: value type=BYTE_ARRAY, encoding id=HUFFMAN` |
 | CRAM iterators over one seekable stream no longer cut each other short | #1908 | a | no counterpart: each reader owns its bytes |
 | A CRAM opened by `Path` is read through a buffer (speed on NFS) | #1822 | a | not present: the stream reader fills 1 MiB at a time |
-| `ReferenceSource` keyed on the contig's name: one source serving CRAMs with `@SQ` in different orders | #1875 | b ⚑ | already 6.0.0's: the port's cache is keyed by name |
+| `ReferenceSource` keyed on the contig's name: one source serving CRAMs with `@SQ` in different orders | #1875 | b ⚑ | kept by name: no input reaches 5.0.0's index-keyed miss through the port; see the last section |
 | `CRAMFileReader` constructors without a stringency use `SILENT` | #1909 | c | |
 | The beta CRAM encoders write the version they name | #1906 | c | |
 | A CRAM reader on a stream that can't seek throws `IllegalStateException`, not NPE | #1791 | a | no counterpart: no query on a stream |
@@ -157,7 +157,7 @@ divergence from the oracle in its own right (see the last section).
 | `FastaReferenceWriter` with no sequences writes an empty FASTA | #1925 | b | |
 | A short sequence's own length as its `.fai` line width | #1926 | b | |
 | Gzipped and bgzipped input from pipes, sockets and URLs no longer truncated | #1691 | a | not present: BGZF is read a block at a time |
-| A BGZF file with an empty block not at the end is read to its end | 24abe9ee | b ⚑ | already 6.0.0's: `BgzfReader::fill` skips empty blocks |
+| A BGZF file with an empty block not at the end is read to its end | 24abe9ee | b ⚑ | 5.0.0's for BAM through `BamReader::with_empty_blocks` (`bam-empty-block`); `decompress_all` and `BgzfReader` still read on: see the last section |
 | `IOUtil.isGZIPInputStream` checks only the gzip header | #1691 | a | no counterpart |
 | FTP fixes; format of an FTP file by its name | #1898 | c | |
 | `SeekableMemoryStream.read(buf, off, 0)` returns 0; `SeekablePathStream` retries an empty read | #1810, #1832 | c | |
@@ -207,26 +207,26 @@ are superseded by this.
 
 ## Where htsjdk-rs already differs from 5.0.0
 
-These came from no upstream fix, and each is its own fix against the oracle. None is fixed yet:
+These came from no upstream fix. What is left:
 
-- **An empty BGZF block that isn't the last** (⚑ above). 5.0.0 stops there; the port reads on, as
-  6.0.0 does.
-- **`ReferenceSource` keyed on name** (⚑ above). 5.0.0, keyed on index, can return the wrong contig
-  to a source shared by CRAMs whose `@SQ` orders differ; the port can't, as in 6.0.0.
-- **An empty interior SAM field**. 5.0.0 reports it by stringency; the port refuses it at every
-  stringency (`text_parse.rs`, `EmptyField`).
-- **A CRAM read name with a char past 0x7F.** 5.0.0's CRAM 3.1 name tokeniser writes each char's
-  low byte (`é` as 0xE9) and cannot read such a CRAM back: `BufferOverflowException`, because it
-  re-encodes the name in the JVM's default charset into a buffer sized by its UTF-8 length. The port
-  writes `?` and reads the name back lossily, as it did before #298.
+- **An empty BGZF block that isn't the last, outside a BAM read.** 5.0.0's
+  `BlockCompressedInputStream.read` returns -1 to a call that starts at one, so what is lost depends
+  on where the reader's calls start. For BAM that is fixed by `BAMFileReader`'s per-field calls, and
+  `BamReader::with_empty_blocks(data, &empty_block_runs(bgzf))` reads as 5.0.0 does
+  (`bam-empty-block`, 28 cases). Consumers that build a `BamReader` with `new` still read on, as
+  6.0.0 does, and so do `decompress_all` and `BgzfReader` for text formats (VCF.gz, tabix): there
+  5.0.0's cut falls at its readers' buffer boundaries, which are not ported.
+- **`ReferenceSource` keyed on name** (⚑ above). 5.0.0 caches the last contig by sequence index,
+  so one source object shared by readers whose `@SQ` orders differ can hand back the wrong contig.
+  The port's readers and writers each hold their own source and one dictionary, where index and name
+  agree, so no input reaches the difference; one source shared across dictionaries would need an
+  index-aware trait method.
 - **The compressor of a CRAM `B` array tag's block.** Written by the port, the block is rANS Nx16;
-  5.0.0 (measured locally on `cram-data-loss`'s `unsigned-arrays`) makes it GZIP. The contents are
-  the same, the bytes are not.
+  5.0.0 (measured locally on `cram-data-loss`'s `unsigned-arrays`) makes it GZIP. The decoded
+  contents were compared block by block and are identical; only the compressed bytes differ.
 
-Two of these are 6.0.0's behaviour, which by the decision above should go back to 5.0.0's: the empty
-BGZF block and the name-keyed `ReferenceSource`. Both stop a data loss, so whether to restore them
-is left open; they are not changed yet.
-
-Fixed since this triage was first written: `@RG DT` is rewritten in UTC as 5.0.0 does (#318), and
+Fixed since this triage was first written: an empty interior SAM field is reported by stringency as
+5.0.0 does (`sam-empty-field`), CRAM 3.1 read names past 0x7F are tokenised and decoded as 5.0.0
+does, failures included (`cram-name-tokeniser`), `@RG DT` is rewritten in UTC as 5.0.0 does (#318), and
 `VcfHeader::sorted_lines` keeps one contig per index as 5.0.0's `TreeSet` does (`fix/match-htsjdk-500`), which a merge
 of differing dictionaries needs.

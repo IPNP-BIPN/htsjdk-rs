@@ -189,7 +189,10 @@ fn build(
         }
     }
     match creator.finish(final_position) {
-        Ok(index) => Ok((index.write_body(), index.write())),
+        Ok(index) => Ok((
+            index.write_body(),
+            index.write_with(htsjdk_bgzf::Deflater::Jdk),
+        )),
         Err(error) => Err(format!("{}: {}", error.java_class(), error.message())),
     }
 }

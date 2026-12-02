@@ -202,6 +202,10 @@ pub fn column_count(header: &VcfHeader) -> usize {
 ///
 /// `Ok(None)` is the header-line case: a line starting with `#` is skipped rather than refused,
 /// because the codec is handed lines by a reader that has already passed the header once.
+///
+/// This builds the header's [`InfoTypes`] on every call, which costs as much as decoding a line
+/// of a header with hundreds of INFO lines: for more than a few lines, build one [`InfoTypes`]
+/// and call [`decode_line_with`].
 pub fn decode_line(
     line: &str,
     header: &VcfHeader,
@@ -212,11 +216,13 @@ pub fn decode_line(
 }
 
 /// The declared type of every INFO id in a header, built once per file rather than looked up by
-/// scanning every header line for every INFO key of every record.
-pub struct InfoTypes<'h>(HashMap<&'h str, LineType>);
+/// scanning every header line for every INFO key of every record. It owns its ids, so a caller
+/// can keep it beside the header it was built from; it is that header's only.
+#[derive(Debug, Clone)]
+pub struct InfoTypes(HashMap<String, LineType>);
 
-impl<'h> InfoTypes<'h> {
-    pub fn new(header: &'h VcfHeader) -> Self {
+impl InfoTypes {
+    pub fn new(header: &VcfHeader) -> Self {
         let mut types = HashMap::new();
         for line in &header.lines {
             if let HeaderLine::Compound {
@@ -225,7 +231,7 @@ impl<'h> InfoTypes<'h> {
             {
                 // The FIRST declaration of a repeated id wins, as the scan it replaces did.
                 if key == "INFO" {
-                    types.entry(id.as_str()).or_insert(*line_type);
+                    types.entry(id.clone()).or_insert(*line_type);
                 }
             }
         }
@@ -308,7 +314,11 @@ fn parse_vcf_line(
 
     // The reference is upper-cased before anything looks at it, so a lower-case REF is not an
     // error, it is silently rewritten.
-    let reference = parts[3].to_uppercase();
+    let reference = if parts[3].is_ascii() {
+        parts[3].to_ascii_uppercase()
+    } else {
+        parts[3].to_uppercase()
+    };
     let alts = parts[4];
 
     let log10_p_error = parse_qual(parts[5])?;
@@ -342,12 +352,18 @@ fn parse_vcf_line(
         }
     }
 
-    let mut variant = VariantContext::new(&contig, pos, alleles);
-    variant.id = id;
-    variant.stop = stop;
-    variant.log10_p_error = log10_p_error;
-    variant.filters = filters;
-    variant.attributes = attributes;
+    // `VariantContext::new` with every field set, the strings moved rather than copied.
+    let variant = VariantContext {
+        contig,
+        start: pos,
+        stop,
+        id,
+        alleles,
+        log10_p_error,
+        filters,
+        attributes,
+        genotypes: Default::default(),
+    };
 
     Ok(DecodedRecord {
         variant,
@@ -454,6 +470,7 @@ fn parse_info(
         ));
     }
 
+    attributes.reserve(1 + text.bytes().filter(|&b| b == b';').count());
     for field in text.split(';') {
         let (key, value) = match field.find('=') {
             Some(equals) => {
@@ -462,7 +479,7 @@ fn parse_info(
                 if !raw.contains(',') {
                     let decoded = transformer.decode(raw);
                     // A declared Flag written as `KEY=0` is dropped rather than stored.
-                    if info_types.get(&key) == Some(LineType::Flag) && decoded == "0" {
+                    if decoded == "0" && info_types.get(&key) == Some(LineType::Flag) {
                         continue;
                     }
                     (key, Value::Str(decoded))
@@ -530,8 +547,12 @@ fn parse_alleles(
     line_number: usize,
 ) -> Result<Vec<Allele>, RecordError> {
     check_allele(reference, true, line_number)?;
-    let mut alleles = vec![Allele::from_str(reference, true)
-        .map_err(|e| generate_exception(line_number, &format!("{e:?}")))?];
+    // Sized from ALT's comma count, so a multi-allelic record allocates once.
+    let mut alleles = Vec::with_capacity(2 + alts.bytes().filter(|&b| b == b',').count());
+    alleles.push(
+        Allele::from_str(reference, true)
+            .map_err(|e| generate_exception(line_number, &format!("{e:?}")))?,
+    );
 
     // `alts.indexOf(',') == -1` takes a different path, but both end in the same per-allele check.
     for alt in alts.split(',') {

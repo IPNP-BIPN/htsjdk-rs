@@ -25,7 +25,7 @@ use crate::reheader::{block_copy_to, ReheaderError};
 /// the others' are dropped, as htsjdk does; callers that need the headers reconciled must do that
 /// upstream (Picard requires the inputs already share a header for this fast path to be correct).
 pub fn gather_bam_files(bams: &[&[u8]]) -> Result<Vec<u8>, ReheaderError> {
-    gather_bam_files_with(bams, DEFAULT_COMPRESSION_LEVEL, Deflater::Jdk)
+    gather_bam_files_with(bams, DEFAULT_COMPRESSION_LEVEL, Deflater::default())
 }
 
 /// [`gather_bam_files`] with the compression of the re-compressed blocks named: the first record

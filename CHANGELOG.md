@@ -11,8 +11,171 @@ follow semantic versioning, because 0.x is what an unreleased port is.
 The reference is htsjdk 5.0.0 (decision 0047). The oracle moved first and 18 of 87 suites moved
 with it; each difference is ported and its golden re-frozen from the x86-64 runner.
 
+### Added
+
+- **CRAM reference, windowed and evicting**: `FastaReference` no longer keeps every sequence it
+  has read. A reader moving forward reads aligned 1 Mi-base windows through the `.fai`, keeping
+  32 Mi bases of them; a reader stepping back (an unsorted file) and a writer get whole
+  sequences, of which the least recently used are dropped past 1 Gi bases (`with_budget`),
+  never the last one. `ReferenceSource::region_bases` is the new hook, defaulting to a slice of
+  `sequence_bases`.
+
+- **SortingCollection**: `htsjdk_bam::sorting_collection::SortingCollection` ports 5.0.0's
+  `SortingCollection` for any record type through a `SortingCodec` (`BamRecordCodec` for BAM
+  records). Batches of `maxRecordsInRam` are sorted stably, spilled to unlinked temporary runs on
+  the next add, and merged with ties broken by run; past 256 runs they are merged into one first,
+  which leaves the order unchanged. Oracle-backed by `sorting-collection`. Queryname-sorting the
+  first 2M reads of NA12878 chr20 with 500k in RAM gives the same order as Java at 4.5 s CPU
+  against 9.1 s, 0.53 GB peak RSS against 1.87 GB and 37 G instructions against 67 G (4 threads).
+
+- **Tabix queries**: `htsjdk_tribble::tabix_reader::TabixReader` ports 5.0.0's `TabixReader`. It
+  reads a `.tbi`, builds the C tabix chunk list, finds each line's interval by preset and takes a
+  query by tid, region string or name. `htsjdk_vcf::tabix_query::VcfTabixReader` is
+  `TabixFeatureReader.query` over a `.vcf.gz`: TabixReader's lines, the codec, then its record
+  filter. Oracle-backed by `tabix-query` (88 line queries over a VCF and a BED, refusals
+  included, and 8 VCF record queries). On gnomAD chr20 (1000 queries of 10 kb) it answers Java's
+  878450 records at 1.45 s CPU against 2.9 s, with 10 MB peak RSS against 1.3 GB
+  (`vcf-query-bench`, `tools/benchmark/VcfQueryBench.java`).
+
+- **Indexed BAM queries end to end**: `IndexedBamReader` answers `query` (overlapping or
+  contained, several intervals), `queryAlignmentStart` and `queryUnmapped` as `BAMFileReader` of
+  5.0.0 does. It seeks with `BgzfReader::seek_virtual` to each merged chunk and reads records
+  while the pointer is before the chunk's end, then applies 5.0.0's interval filters. Only the
+  chunks' blocks are read, serially or with blocks inflated ahead. Oracle-backed by `bam-query`
+  (42 queries over a BAM and BAI that 5.0.0 writes). On NA12878 chr20 (1000 queries of 10 kb) it
+  answers Java's 2785134 records at 2.6 s CPU against 3.7 s, 277 MB read against 348 MB, and
+  7 MB peak RSS against 1.4 GB (`bam-query-bench`, `tools/benchmark/BamQueryBench.java`).
+
+- **A streaming `.vcf.gz` writer that builds its `.tbi` as it writes**:
+  `htsjdk_vcf::gz_writer::VcfGzWriter` is `VariantContextWriterBuilder` of 5.0.0 on a
+  block-compressed output. Each record is indexed at the virtual pointer before its line, and
+  the index is finalized at the terminator's offset. A dictionary only sizes the index builder,
+  but a contig it does not name is refused, as 5.0.0 refuses it with a `NullPointerException`.
+  The pointers are stand-ins resolved at `finish`, so blocks still deflate in parallel. Both files
+  are 5.0.0's bytes under its default deflater (libdeflate), serial or parallel: oracle-backed by
+  `vcf-gz-on-the-fly`. On gnomAD chr20 (5626080 records, re-read from its `.vcf.gz`), the
+  `.vcf.gz` and `.tbi` are byte-identical to Java's, at 8.5–8.8 s CPU against 11.7–12.0 s and
+  12–18 MB peak RSS against 1.3 GB. The previous pattern, a real `file_pointer` per record,
+  took 10.0–10.1 s. `TabixIndex::resolve_pointers` is new.
+- **VCF decode and encode do less per record**: QUAL is formatted without Java 17's big-integer
+  overflow test below the exponent where it can fire, and without intermediate copies. INFO is
+  written from a stable sort of the borrowed attributes rather than a map of copied values, and
+  decode moves its strings into the record. On the gnomAD chr20 rewrite above this is 6.6–6.8 s
+  CPU and 94 G instructions, against 8.6–9.2 s and 116 G before; the output is unchanged.
+
+- **Header lookups a caller can keep**: `record_parse::InfoTypes` now owns its ids, and the new
+  `encoder::HeaderIds` holds what `VcfEncoder` looks up per record (`VcfEncoder::with_ids`).
+  Both can sit beside their header in a caller's struct, so `decode_line` and
+  `VcfEncoder::new` need not rebuild them for every line: on gnomAD chr20, decoding and
+  re-encoding 100k records takes 0.11 s CPU against 1.0 s (7 MB peak RSS either way).
+  `sequence::bases_equal` and `count_mismatches` are `#[inline]` for callers in other crates.
+
+- **CSI indexes for BAM queries**: `htsjdk_bam::csi::CsiIndex` reads a `.csi` as `CSIIndex` of
+  5.0.0 does, and `IndexedBamReader::with_csi` queries through it: the minimum offset from the
+  bins' `l_offset` rather than a linear index, bins from `min_shift` and depth, and
+  `queryUnmapped` from the last bin's `l_offset`. Like 5.0.0, that last makes `queryUnmapped`
+  fail on samtools' default CSI, whose pseudo-bin holds 0. `query_alignment_start` now returns a
+  `Result`, for the bin arithmetic's refusals. Oracle-backed by `bam-csi-query` (77 queries
+  through two CSIs samtools wrote). htsjdk 5.0.0 does not write CSI, so neither does the port.
+
+- **`BgzfReader::seek_virtual`, htsjdk 5.0.0's `BlockCompressedInputStream.seek`**, for any
+  `Read + Seek`: a pointer into the held block moves within it, any other reads its block, and an
+  offset at a block's end is accepted only before the end of the file or the terminator. Suite
+  `bgzf-seek` holds it to 5.0.0 on whole, unterminated, concatenated, cut and empty files. At the
+  end of the stream the pointer is now the end's, as `processNextBlock`'s empty block puts it, and
+  after a refused block it is that block's, as `readBlock` holds it.
+- **`BgzfReader`'s `read` is `BlockCompressedInputStream.read` of 5.0.0**: it copies across
+  blocks, stops short at an empty block, and answers 0, the end, where a call starts at the end
+  of a block whose next block is empty (`samtools cat`, an EOF marker mid-file). Before, it read
+  through. `set_read_through(true)` keeps that for what htsjdk inflates with `GZIPInputStream`, as
+  tribble's whole-file `.vcf.gz` read does. `read_fully_ends_early` is the same rule over
+  `empty_block_runs`, for a reader holding the file inflated, and `BamReader::with_empty_blocks`
+  uses it; a test holds it to the reader call for call.
+- **`BamStreamReader` reads as `BAMFileReader` does**: one `BinaryCodec.readBytes` per header and
+  record field (a record whole in the block at hand is one copy), a record ahead as
+  `BAMFileIterator` reads, so the record before a refusal is not handed out, and
+  `BamStreamReader::from_file` seeks to the first record as a file's iterator does. Suite
+  `bam-empty-block`'s 28 cases now pass streamed too, on one thread and four. It takes a
+  `BufRead`, which `BgzfReader` is.
+- **`BgzfReader::with_threads`: blocks inflated ahead on threads of its own**, eight a wake-up,
+  at most 16 per thread ahead (2 MiB a thread); every answer, refusal and pointer is the serial
+  reader's, at its place. `BgzfReader` is also a `BufRead` over its block, so a `BufReader` in
+  front of it is one copy too many.
+
 ### Changed
 
+- **igzip levels 1 and 2** (GKL's, and GATK's BGZF default at 2) hash with the CPU's CRC-32C
+  instruction, load in bounds without a copy, keep their buffers between blocks and loop the hot
+  path in place: the same bytes for 9.0 G fewer of 17.4 G instructions on 316 MB of NA12878 chr20
+  BAM payload, one thread (0.80 s to 0.56-0.60 s user). The `table-crc32c` feature forces the
+  software CRC to check a CPU without the instruction.
+
+- **The default BGZF deflater is libdeflate, as in htsjdk 5.0.0**: `Deflater::default()`, and so
+  `BgzfWriter::new`/`with_level`, `BamWriter::new`, the BAM header block, gather, reheader and the
+  tabix writer, now write libdeflate's bytes. That is what 5.0.0's `DeflaterFactory` returns
+  whenever jlibdeflate loads, and these bytes are identical to `BlockCompressedOutputStream`'s at
+  levels 0 to 9. They cost about 25% less CPU than the JDK zlib port (chr20, 100 MB, level 5:
+  0.42 s against 0.56 s user+sys). Callers that byte-compare against goldens frozen with
+  `-Dsamjdk.use_libdeflate=false` must name `Deflater::Jdk`, as this crate's own suites now do.
+  Oracle-backed by the new `bgzf-libdeflate` and `bai-libdeflate` suites, the only ones run with
+  libdeflate on. The CRAM writer's GZIP blocks were already libdeflate's by default;
+  `cram-negotiation-libdeflate` now shows its tag trials choosing as 5.0.0's do with libdeflate
+  on, where a one-byte block goes to rANS Nx16 rather than GZIP.
+- A `dist` profile (fat LTO, one codegen unit) for shipped binaries: `cargo build --profile dist`.
+- **An empty interior SAM field is 5.0.0's again**: reported through the stringency, so only
+  `STRICT` refuses the line on that alone. At `LENIENT` and `SILENT` an empty FLAG, POS, MAPQ, PNEXT
+  or TLEN is still fatal, an empty QNAME, CIGAR, SEQ or QUAL is kept and an empty tag is dropped.
+  Oracle-backed by `sam-empty-field` (16 lines at three stringencies).
+- **CRAM 3.1 read names past 0x7F are 5.0.0's**: the name tokeniser splits on UTF-16 chars, writes
+  a one-char fragment as its low byte and a longer one as US-ASCII, and decodes a char byte
+  sign-extended into a buffer of the declared length, so `hé` fails with 5.0.0's
+  `BufferOverflowException`, `hā` reads back `h\x01` and `h€` reads back `h\u{FFAC}`. Oracle-backed by
+  `cram-name-tokeniser`, byte for byte on both sides.
+- **`BamReader::with_empty_blocks`** reads a BAM whose BGZF has empty blocks before its end as
+  5.0.0's `SamReader` does: invisible inside a field, the end of the records at a record's length,
+  a premature EOF elsewhere. `htsjdk_bgzf::empty_block_runs` finds them. `BamReader::new` is
+  unchanged. Oracle-backed by `bam-empty-block` (28 cases).
+- **CRAM 3.1 names past 0x7F decode as 5.0.0 in the fast name tokeniser too**: a char token's
+  byte sign-extended, a string's bytes as Java's `String`, the names cut or padded to the declared
+  length, as the first port now does; the differential test holds the two together again.
+- **A streamed BCF no longer zeroes its record buffer per record**, the same `read_to_end`.
+- **A streamed BAM no longer zeroes 64 KiB per record**: `BamStreamReader` read each record
+  through `take(n).read_to_end`, which on a reader without `read_buf` initialises all of the
+  buffer's spare capacity on every call. Streaming NA12878 chr20 (17.7 M records) takes 7.4 s of
+  CPU rather than 10.3 s. A block's buffer is inflated into again rather than allocated, and a
+  block's gzip magic is checked once the block is read, where `unzipBlock` checks it.
+- **`jmath::math::log` and `log10` run their fast phase with FMA on x86-64 hosts that have it**, detected at run time. Without it, every `mul_add` of the double-double products was a call into the C library's `fma`, four or five per logarithm. Same bits, since a `mul_add` is one rounding of the exact `a * b + c` either way; a test holds the two copies together on two million inputs.
+- **VCF alleles of up to 15 bases held inline, same records.** An allele's bases no longer take a
+  heap buffer of their own unless they are longer than 15, and a record's allele list is sized
+  from its ALT once. Reading gnomAD chr20's sites takes 12% fewer cycles and 12% less memory.
+- **CRAM bases restored from the reference in one pass per run, same records.** Between read
+  features, a run of reference bases that cannot leave the reference or the read is copied in one
+  pass, its MD match checked as it goes; a run with a mismatch, or near an end, is left to the
+  base-by-base walk. MD's numbers are written in place rather than through a string each. A whole
+  read takes 4% fewer cycles on HiFi and 2% on Illumina (12% and 4% fewer instructions).
+- **CRAM 3.1 fqzcomp qualities decode 16% faster, same bytes, same refusals.** The 65536
+  quality models are one zeroed allocation, built in place when first used, rather than one each
+  behind a pointer, and a record's qualities are decoded in a loop of their own, which keeps the
+  range coder in registers. 44 rather than 52 Gcycles on the quality blocks of a CRAM written as
+  htsjdk 5.0.0 writes it (htsjdk 5.0.0 decodes them at 23 MB/s, main at 32), 9% fewer on blocks
+  of 50 records; a whole read of that CRAM 12% fewer cycles. The first port is kept for the
+  tests, which hold the two to the same qualities or the same error on cut and damaged blocks.
+  The encoder uses the same table and writes the same bytes, 2% faster.
+- **CRAM 3.1 read names decode 4 times faster, same names, same refusals**. The
+  name tokeniser writes each name straight into its output and keeps only where its tokens end,
+  where htsjdk keeps every decoded name as a list of strings; a later name's MATCH, DELTA or DUP
+  reads that slice. 3.9 rather than 15.6 Gcycles on the name blocks of a real Illumina CRAM
+  (4.1 times htsjdk 5.0.0), 7% fewer cycles for the whole read. The first port is kept for the
+  tests, which hold the two to the same names or the same error on cut and damaged blocks.
+- **CRAM 3.1 rANS Nx16 decodes 2 to 2.7 times faster, same bytes, same refusals** (decision 0052).
+  Each context's lookup is one packed word per slot, a round of states that cannot run out of
+  input renormalises without a branch, run-length decoding writes runs whole, and on x86-64 the
+  32-state order-1 loop runs on AVX2 when the CPU has it. Damaged tables and the end of a stream
+  go through the first port's loops, and a differential test holds the two together.
+- **CRAM 3.0 rANS 4x8 decodes about 1.4 times faster, same bytes, same refusals.** A round of
+  four states with room for four two-byte refills refills without a branch, and order 1 keeps a
+  table only for the contexts a block writes (htsjdk allocates all 256, 1.5 MiB per block). A
+  differential test holds the new loops to the first port's, planted initial states included.
 - `Tags` takes 48 bytes inline rather than 64: one state byte for the lock and for what its two
   cells hold, and a kept block carries its prefix hash in its own allocation.
 - A deferred genotype block frees its parser once parsed, and records on one contig share its name:
@@ -56,6 +219,9 @@ with it; each difference is ported and its golden re-frozen from the x86-64 runn
 
 ### Fixed
 
+- **`binomialCoefficient` answers past `n = 61`** through Commons Math's gcd-splitting arm, so
+  `binomialCoefficientLog` no longer refuses depths 62 to 66. An overflow past 66 is
+  `CombinatoricsError::Overflow`, renamed from `Unmeasured`.
 - **`##ALT`, `##META`, `##SAMPLE` and (from VCFv4.3) `##PEDIGREE` lines are structured**, keyed by
   their ID as `AbstractVCFCodec` builds them, where they were kept verbatim under their key alone:
   two `##ALT` lines no longer collapse into one when headers are merged, and each renders `ID`
