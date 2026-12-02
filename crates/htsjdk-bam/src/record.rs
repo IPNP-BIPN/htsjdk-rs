@@ -52,6 +52,23 @@ pub struct BamRecord {
     /// Phred scores as raw bytes. Empty means "absent", which encodes as all `0xFF`.
     pub base_qualities: Vec<u8>,
     pub tags: Tags,
+    /// What a SAM line said that the fields above cannot: set only by the text parser, and
+    /// written back only by the text writer. `None` for every record a BAM or CRAM holds.
+    pub sam_text: Option<Box<SamText>>,
+}
+
+/// The text htsjdk 5.0.0's `SAMRecord` keeps from a SAM line read at `LENIENT` or `SILENT`
+/// where the port's record holds an index or a parsed CIGAR: a reference name the dictionary
+/// lacks (an empty one included) and an empty CIGAR, which 5.0.0 writes back as it read them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SamText {
+    /// RNAME, used while `reference_index` is negative.
+    pub reference_name: Option<String>,
+    /// RNEXT as 5.0.0 resolves it (`=` is RNAME's text), used while `mate_reference_index` is
+    /// negative.
+    pub mate_reference_name: Option<String>,
+    /// CIGAR, used while the CIGAR has no elements.
+    pub cigar: Option<String>,
 }
 
 impl Default for BamRecord {
@@ -69,6 +86,7 @@ impl Default for BamRecord {
             read_bases: Vec::new(),
             base_qualities: Vec::new(),
             tags: Tags::new(),
+            sam_text: None,
         }
     }
 }
@@ -444,6 +462,7 @@ impl BamRecord {
                 read_bases,
                 base_qualities,
                 tags,
+                sam_text: None,
             },
             total,
         )))
@@ -551,6 +570,7 @@ mod tests {
             read_bases: b"ACGT".to_vec(),
             base_qualities: vec![30, 30, 30, 30],
             tags: Tags::new(),
+            sam_text: None,
         }
     }
 

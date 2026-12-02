@@ -559,6 +559,7 @@ mod tests {
                 read_bases: b"ACGTACGTAC".to_vec(),
                 base_qualities: vec![30; 10],
                 tags: Default::default(),
+                sam_text: None,
             })
             .collect();
         (h, records)

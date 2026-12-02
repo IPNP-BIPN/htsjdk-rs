@@ -235,8 +235,8 @@ jobs:
             suites: "downsampling filter histogram sam-text sam-file"
           - group: oracle-backed
             index: "6/21"
-            slug: "sam-empty-field-validator-bai-bai-libdeflate-bam-query"
-            suites: "sam-empty-field validator bai bai-libdeflate bam-query"
+            slug: "sam-stringency-validator-bai-bai-libdeflate-bam-query"
+            suites: "sam-stringency validator bai bai-libdeflate bam-query"
           - group: oracle-backed
             index: "7/21"
             slug: "bam-csi-query-sorting-collection-sbi-build-index-samfiles"
@@ -283,20 +283,20 @@ jobs:
             suites: "cram-slice-blocks cram-record-read cram-record-write cram-crai cram-negotiation"
           - group: oracle-backed
             index: "18/21"
-            slug: "cram-negotiation-libdeflate-cram-file-read-cram-data-loss-cram-name-tokeniser-cram-container"
-            suites: "cram-negotiation-libdeflate cram-file-read cram-data-loss cram-name-tokeniser cram-container"
+            slug: "cram-negotiation-libdeflate-cram-file-read-cram-data-loss-cram-name-tokeniser-cram-shared-reference"
+            suites: "cram-negotiation-libdeflate cram-file-read cram-data-loss cram-name-tokeniser cram-shared-reference"
           - group: oracle-backed
             index: "19/21"
-            slug: "cram-block-cram-rans-cram-rans-order1-cram-preservation-map-cram-substitution-matrix"
-            suites: "cram-block cram-rans cram-rans-order1 cram-preservation-map cram-substitution-matrix"
+            slug: "cram-container-cram-block-cram-rans-cram-rans-order1-cram-preservation-map"
+            suites: "cram-container cram-block cram-rans cram-rans-order1 cram-preservation-map"
           - group: oracle-backed
             index: "20/21"
-            slug: "cram-encoding-map-cram-tag-encoding-map-cram-slice-header-cram-read-features-cram-record-cigar"
-            suites: "cram-encoding-map cram-tag-encoding-map cram-slice-header cram-read-features cram-record-cigar"
+            slug: "cram-substitution-matrix-cram-encoding-map-cram-tag-encoding-map-cram-slice-header-cram-read-features"
+            suites: "cram-substitution-matrix cram-encoding-map cram-tag-encoding-map cram-slice-header cram-read-features"
           - group: oracle-backed
             index: "21/21"
-            slug: "cram-restore-bases-mersenne-twister"
-            suites: "cram-restore-bases mersenne-twister"
+            slug: "cram-record-cigar-cram-restore-bases-mersenne-twister"
+            suites: "cram-record-cigar cram-restore-bases mersenne-twister"
     steps:
       - uses: actions/checkout@v7
 

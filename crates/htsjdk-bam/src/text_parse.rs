@@ -13,7 +13,7 @@
 //! stores bases as nibbles that decode to upper case, and SAM text carries them verbatim.
 
 use crate::cigar::{Cigar, CigarElement, Op};
-use crate::record::BamRecord;
+use crate::record::{BamRecord, SamText};
 use crate::tag::{Tag, TagValue, Tags};
 
 /// `SAMLineParser.NUM_REQUIRED_FIELDS`.
@@ -157,17 +157,31 @@ pub fn parse_cigar(text: &str) -> Result<Cigar, ParseError> {
 /// Returns `None` for a `B` array whose element type has no value list, matching htsjdk's
 /// handling of a bare `B:i` with nothing after it.
 pub fn parse_tag(field: &str) -> Result<(Tag, TagValue), ParseError> {
+    decode_tag(field)?
+}
+
+/// [`parse_tag`], told apart as 5.0.0 does: the outer error is fatal (`setAttribute`'s
+/// `IllegalArgumentException` for a name that is not two characters, raised only once the value
+/// decoded), the inner one is `TextTagCodec`'s `SAMFormatException`, which the stringency governs.
+fn decode_tag(field: &str) -> Result<Result<(Tag, TagValue), ParseError>, ParseError> {
     let bad = || ParseError::BadTag(field.to_string());
     let mut parts = field.splitn(3, ':');
-    let name = parts.next().ok_or_else(bad)?;
-    let ty = parts.next().ok_or_else(bad)?;
+    let name = parts.next().unwrap_or("");
+    let Some(ty) = parts.next() else {
+        return Ok(Err(bad()));
+    };
     // htsjdk allows a two-field tag, treating the value as empty.
     let value = parts.next().unwrap_or("");
-    if name.len() != 2 {
-        return Err(bad());
-    }
-    let tag = Tag::new(name.as_bytes().try_into().map_err(|_| bad())?);
+    let value = match tag_value(ty, value) {
+        Ok(v) => v,
+        Err(e) => return Ok(Err(e)),
+    };
+    let tag: &[u8; 2] = name.as_bytes().try_into().map_err(|_| bad())?;
+    Ok(Ok((Tag::new(tag), value)))
+}
 
+/// `TextTagCodec.convertStringToObject`.
+fn tag_value(ty: &str, value: &str) -> Result<TagValue, ParseError> {
     let v = match ty {
         "Z" => TagValue::Str(value.to_string()),
         "A" => {
@@ -214,17 +228,17 @@ pub fn parse_tag(field: &str) -> Result<(Tag, TagValue), ParseError> {
                 unsigned: false,
             }
         }
-        "B" => return parse_array_tag(tag, value).map(|v| (tag, v)),
+        "B" => return parse_array_tag(value),
         _ => return Err(ParseError::BadTag(format!("Unrecognized tag type: {ty}"))),
     };
-    Ok((tag, v))
+    Ok(v)
 }
 
 /// `TextTagCodec.covertStringArrayToObject`.
 ///
 /// The method name is misspelled in htsjdk. Noted rather than corrected, because a reader
 /// grepping for it in the reference will find the typo and not the fix.
-fn parse_array_tag(_tag: Tag, value: &str) -> Result<TagValue, ParseError> {
+fn parse_array_tag(value: &str) -> Result<TagValue, ParseError> {
     let bad = |m: &str| ParseError::BadTag(m.to_string());
     let (element_type, rest) = match value.split_once(',') {
         Some((t, r)) => (t, r),
@@ -235,14 +249,36 @@ fn parse_array_tag(_tag: Tag, value: &str) -> Result<TagValue, ParseError> {
     }
     let letter = element_type.as_bytes()[0];
     let unsigned = letter.is_ascii_uppercase();
-    let items: Vec<&str> = if rest.is_empty() {
-        Vec::new()
-    } else {
-        rest.split(',').collect()
+    // `String.split(",")`, which drops trailing empty strings.
+    let mut items: Vec<&str> = rest.split(',').collect();
+    while items.last() == Some(&"") {
+        items.pop();
+    }
+    // Every element is range checked against its type, as 5.0.0 does, before it is narrowed.
+    let (min, max) = match letter {
+        b'c' => (i64::from(i8::MIN), i64::from(i8::MAX)),
+        b'C' => (0, i64::from(u8::MAX)),
+        b's' => (i64::from(i16::MIN), i64::from(i16::MAX)),
+        b'S' => (0, i64::from(u16::MAX)),
+        b'i' => (i64::from(i32::MIN), i64::from(i32::MAX)),
+        b'I' => (0, i64::from(u32::MAX)),
+        _ => (i64::MIN, i64::MAX),
+    };
+    let integral = |s: &&str| -> Result<i64, ParseError> {
+        let v: i64 = s
+            .parse()
+            .map_err(|_| bad("Array tag should have integral value"))?;
+        if v < min || v > max {
+            return Err(bad(
+                "Value for element of array tag is out of allowed range",
+            ));
+        }
+        Ok(v)
     };
 
     Ok(match letter.to_ascii_lowercase() {
-        b'f' => TagValue::FloatArray(
+        // Only a lower-case `f` is a float array; `F` is an unrecognised type.
+        b'f' if letter == b'f' => TagValue::FloatArray(
             items
                 .iter()
                 .map(|s| s.parse::<f32>())
@@ -256,25 +292,22 @@ fn parse_array_tag(_tag: Tag, value: &str) -> Result<TagValue, ParseError> {
             // up to 255 and narrows them into the same signed byte the binary form holds.
             values: items
                 .iter()
-                .map(|s| s.parse::<i64>().map(|v| v as i8))
-                .collect::<Result<_, _>>()
-                .map_err(|_| bad("bad byte array element"))?,
+                .map(|s| integral(s).map(|v| v as i8))
+                .collect::<Result<_, _>>()?,
             unsigned,
         },
         b's' => TagValue::ShortArray {
             values: items
                 .iter()
-                .map(|s| s.parse::<i64>().map(|v| v as i16))
-                .collect::<Result<_, _>>()
-                .map_err(|_| bad("bad short array element"))?,
+                .map(|s| integral(s).map(|v| v as i16))
+                .collect::<Result<_, _>>()?,
             unsigned,
         },
         b'i' => TagValue::IntArray {
             values: items
                 .iter()
-                .map(|s| s.parse::<i64>().map(|v| v as i32))
-                .collect::<Result<_, _>>()
-                .map_err(|_| bad("bad int array element"))?,
+                .map(|s| integral(s).map(|v| v as i32))
+                .collect::<Result<_, _>>()?,
             unsigned,
         },
         _ => return Err(bad("Unrecognized element type for array tag value")),
@@ -295,9 +328,13 @@ where
 
 /// `SAMLineParser.parseLine` at an explicit stringency.
 ///
-/// Only the *consistency* checks are governed by it, matching `reportErrorParsingLine`. A
-/// malformed integer or an unparseable tag is a fatal error at every stringency, because
-/// `reportFatalErrorParsingLine` throws unconditionally.
+/// What 5.0.0 hands to `reportErrorParsingLine` is governed by it: the consistency checks, an
+/// empty field, a reference name `resolve` does not know, an invalid read base and a tag
+/// `TextTagCodec` cannot decode (which is then dropped). A malformed FLAG, POS, MAPQ, PNEXT,
+/// TLEN or CIGAR, and a tag name that is not two characters, are fatal at every stringency.
+///
+/// An unknown name is reported with or without `@SQ` lines: against an empty dictionary 5.0.0
+/// skips its own check, and `SAMRecord.isValid` then reports the same name.
 pub fn parse_line_with<F>(
     line: &str,
     mut resolve: F,
@@ -347,6 +384,17 @@ where
         }
     };
 
+    // `SAMRecord` keeps a name the dictionary lacks as text; the port's record keeps an index.
+    let mut text = SamText::default();
+    let mut resolve_named = |name: &str, field: &str| -> Result<i32, ParseError> {
+        match resolve(name) {
+            Some(index) => Ok(index),
+            None => {
+                inconsistent(&format!("{field} '{name}' not found in any SQ record"))?;
+                Ok(-1)
+            }
+        }
+    };
     let rname = fields[2];
     let reference_index = if rname == "*" {
         if !read_unmapped {
@@ -354,7 +402,11 @@ where
         }
         -1
     } else {
-        resolve(rname).unwrap_or(-1)
+        let index = resolve_named(rname, "RNAME")?;
+        if index < 0 {
+            text.reference_name = Some(rname.to_string());
+        }
+        index
     };
 
     let pos = int_of(fields[3], "POS")?;
@@ -390,12 +442,17 @@ where
         // `=` means "the same reference as this record", which is why an unplaced record
         // cannot use it. At a lenient stringency the record survives with no mate reference,
         // which is what htsjdk's `setMateReferenceName` leaves it as.
-        if reference_index < 0 {
+        if reference_index < 0 && text.reference_name.is_none() {
             inconsistent("MRNM is '=', but RNAME is not set")?;
         }
+        text.mate_reference_name = text.reference_name.clone();
         reference_index
     } else {
-        resolve(mate_rname).unwrap_or(-1)
+        let index = resolve_named(mate_rname, "MRNM")?;
+        if index < 0 {
+            text.mate_reference_name = Some(mate_rname.to_string());
+        }
+        index
     };
 
     let mpos = int_of(fields[7], "MPOS")?;
@@ -406,7 +463,9 @@ where
         Vec::new()
     } else {
         if let Some(bad) = seq.bytes().find(|b| !is_valid_read_base(*b)) {
-            return Err(ParseError::InvalidReadBase(bad as char));
+            if stringency.rejects() {
+                return Err(ParseError::InvalidReadBase(bad as char));
+            }
         }
         seq.as_bytes().to_vec()
     };
@@ -423,8 +482,16 @@ where
         .iter()
         .filter(|f| !f.is_empty())
     {
-        let (tag, value) = parse_tag(field)?;
-        tags.insert(tag, value);
+        match decode_tag(field)? {
+            Ok((tag, value)) => tags.insert(tag, value),
+            // A `SAMFormatException` out of `TextTagCodec.decode`: reported, and the tag dropped.
+            Err(e) if stringency.rejects() => return Err(e),
+            Err(_) => {}
+        }
+    }
+    let cigar = parse_cigar(cigar_text)?;
+    if cigar_text.is_empty() {
+        text.cigar = Some(String::new());
     }
 
     Ok(BamRecord {
@@ -433,13 +500,14 @@ where
         reference_index,
         alignment_start: pos,
         mapping_quality: mapq as u8,
-        cigar: parse_cigar(cigar_text)?,
+        cigar,
         mate_reference_index,
         mate_alignment_start: mpos,
         inferred_insert_size: isize_,
         read_bases,
         base_qualities,
         tags,
+        sam_text: (text != SamText::default()).then(|| Box::new(text)),
     })
 }
 

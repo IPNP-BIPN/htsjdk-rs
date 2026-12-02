@@ -69,6 +69,19 @@ pub trait ReferenceSource {
     fn refusal(&self, _name: &str) -> Option<String> {
         None
     }
+
+    /// `getReferenceBasesByRegion`'s fetch, which a reader makes for each slice: `index` is the
+    /// contig's index in that reader's dictionary. By name unless the source says otherwise;
+    /// [`FastaReference`] keeps 5.0.0's one-contig cache, keyed on the index alone.
+    fn region_bases_by_index(
+        &mut self,
+        _index: i32,
+        name: &str,
+        start: usize,
+        length: usize,
+    ) -> Option<(Vec<u8>, usize)> {
+        self.region_bases(name, start, length)
+    }
 }
 
 /// `CRAMLazyReferenceSource`, which `ReferenceSource.getDefaultCRAMReferenceSource` gives a
@@ -101,6 +114,10 @@ impl ReferenceSource for NoReference {
 /// `ReferenceSequenceFileFactory` hands back an unindexed file when there is no `.fai`, and
 /// `findBasesByName` answers nothing for one, so a FASTA without its index finds no sequence.
 ///
+/// One source handed to several readers is what one `SamReaderFactory.referenceSequence(fa)`
+/// is in 5.0.0: its last contig is cached by index, so readers whose `@SQ` orders differ are
+/// handed each other's contig, and the slice's MD5 check refuses it.
+///
 /// htsjdk holds the last sequence it handed out and lets the garbage collector take the others,
 /// so what it keeps is not part of any answer. Here a reader moving forward through a sequence
 /// reads it in aligned windows of [`FastaReference::WINDOW`] bases, of which the least recently
@@ -113,6 +130,8 @@ pub struct FastaReference {
     /// Most recently used last.
     cache: Vec<Cached>,
     budget: usize,
+    /// `backingContigIndex`, with the name its bases were fetched under.
+    backing: Option<(i32, String)>,
 }
 
 /// Bases `start..` of a sequence, uppercased; the whole sequence when `start` is 0 and `whole`.
@@ -136,6 +155,7 @@ impl FastaReference {
             fasta: htsjdk_bam::fasta_index::IndexedFasta::open(path).ok(),
             cache: Vec::new(),
             budget: Self::DEFAULT_BUDGET,
+            backing: None,
         }
     }
 
@@ -244,6 +264,23 @@ impl ReferenceSource for FastaReference {
         let bases = window.bases[from - window.start..end - window.start].to_vec();
         Some((bases, size))
     }
+
+    /// `ReferenceSource.getBackingBases`: the last contig fetched, if its index matches.
+    fn region_bases_by_index(
+        &mut self,
+        index: i32,
+        name: &str,
+        start: usize,
+        length: usize,
+    ) -> Option<(Vec<u8>, usize)> {
+        let name = match &self.backing {
+            Some((at, held)) if *at == index => held.clone(),
+            _ => name.to_string(),
+        };
+        let answer = self.region_bases(&name, start, length)?;
+        self.backing = Some((index, name));
+        Some(answer)
+    }
 }
 
 /// What reading refuses, with the Java class that carries it.
@@ -350,7 +387,8 @@ impl ReferenceRegion {
         if let Some(message) = source.refusal(&sequence.name) {
             return Err(CramError::IllegalArgument(message));
         }
-        let Some((bases, size)) = source.region_bases(
+        let Some((bases, size)) = source.region_bases_by_index(
+            reference_index,
             &sequence.name,
             zero_based_start as usize,
             length.max(0) as usize,

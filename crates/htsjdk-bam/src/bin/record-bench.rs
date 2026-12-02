@@ -106,6 +106,7 @@ fn record(index: usize, rng: &mut Lcg) -> BamRecord {
         read_bases: bases,
         base_qualities: quals,
         tags,
+        sam_text: None,
     }
 }
 
