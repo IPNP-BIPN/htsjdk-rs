@@ -94,7 +94,7 @@ impl From<BitError> for CodecError {
 /// Kept as the floating-point computation rather than replaced by a leading-zero count: the two
 /// agree on every value measured, and agreeing is not being the same function.
 fn beta_code_length(value: i64) -> i32 {
-    1 + ((value as f64).ln() / std::f64::consts::LN_2) as i32
+    1 + (jmath::math::log(value as f64) / jmath::math::log(2.0)) as i32
 }
 
 /// `BetaIntegerCodec`: an offset and a fixed width.

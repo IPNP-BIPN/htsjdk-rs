@@ -84,8 +84,8 @@ pub fn deflate(data: &[u8], level: usize) -> Vec<u8> {
 }
 
 /// A stream's allocations, kept between blocks so that a thread deflating block after block
-/// neither allocates nor faults in fresh pages. Each stream clears them first, so the bytes are a
-/// new stream's.
+/// neither allocates nor faults in fresh pages. A stream writes before it reads, so it starts as a
+/// new stream's whatever they hold.
 #[derive(Default)]
 pub(crate) struct Buffers {
     table: Option<Box<[u16; 1 << 16]>>,
@@ -139,10 +139,12 @@ fn deflate_at(
     };
 }
 
-/// `v` as `len` zeros, in its own allocation.
-fn zeroed<T: Copy + Default>(mut v: Vec<T>, len: usize) -> Vec<T> {
-    v.clear();
-    v.resize(len, T::default());
+/// `v` grown to at least `len`. What it held stays: every byte a stream reads it wrote first
+/// (`stale_buffers_change_nothing`), so clearing would only be a memset per block.
+fn at_least<T: Copy + Default>(mut v: Vec<T>, len: usize) -> Vec<T> {
+    if v.len() < len {
+        v.resize(len, T::default());
+    }
     v
 }
 
@@ -313,17 +315,14 @@ impl<'a> Stream<'a> {
             block_end: 0,
             has_hist: false,
             hash_mask,
-            table: {
-                let mut table = buffers
-                    .table
-                    .take()
-                    .unwrap_or_else(|| vec![0u16; 1 << 16].into_boxed_slice().try_into().unwrap());
-                table[..hash_mask as usize + 2].fill(0);
-                table
-            },
+            // `reset_match_history` sets the buckets before any is read.
+            table: buffers
+                .table
+                .take()
+                .unwrap_or_else(|| vec![0u16; 1 << 16].into_boxed_slice().try_into().unwrap()),
             // `shr tmp2, 16; compute_hash hash2, tmp2`, with `tmp2` still `rcx`, the stream.
             pointer_bucket: stream_addr.map_or(hash_mask + 1, |a| crc32c(a >> 16) & hash_mask),
-            mem: zeroed(std::mem::take(&mut buffers.mem), hdr_at + MAX_HDR_SIZE + 16),
+            mem: at_least(std::mem::take(&mut buffers.mem), hdr_at + MAX_HDR_SIZE + 16),
             hdr_at,
             next_out: 0,
             avail_out: stored_len,
@@ -336,7 +335,7 @@ impl<'a> Stream<'a> {
             },
             count: 0,
             has_eob_hdr: false,
-            icf: zeroed(
+            icf: at_least(
                 std::mem::take(&mut buffers.icf),
                 ICF_BUF_BYTES as usize / 4 + 64,
             ),
@@ -531,7 +530,8 @@ impl<'a> Stream<'a> {
     fn reset_match_history(&mut self) {
         self.has_hist = false;
         let fill = self.total_in as u16;
-        self.table.fill(fill);
+        // Only the buckets a hash reaches, and the phantom one after them, are ever read.
+        self.table[..self.hash_mask as usize + 2].fill(fill);
     }
 
     fn init_new_icf_block(&mut self) {
@@ -1658,6 +1658,57 @@ mod tests {
     #[test]
     fn the_canary_is_gkls_bytes() {
         assert_eq!(super::deflate(&INPUT, 1), EXPECTED);
+    }
+
+    /// Buffers full of another stream's bytes, or of garbage, give the bytes fresh ones give: no
+    /// stream reads a byte of them it has not written.
+    #[test]
+    fn stale_buffers_change_nothing() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..120 {
+            let len = match round % 4 {
+                0 => (next() % 400) as usize,
+                1 => (next() % 70_000) as usize,
+                2 => 65_498,
+                _ => (next() % 300_000) as usize,
+            };
+            let mut data = Vec::with_capacity(len);
+            while data.len() < len {
+                let span = (next() % 5000) as usize + 1;
+                match next() % 4 {
+                    0 => data.extend((0..span).map(|_| next() as u8)),
+                    1 => data.extend((0..span).map(|_| b"ACGT"[(next() & 3) as usize])),
+                    2 => data.extend(std::iter::repeat_n(0u8, span)),
+                    _ if !data.is_empty() => {
+                        let from = (next() as usize) % data.len();
+                        let end = (from + span).min(data.len());
+                        data.extend_from_within(from..end);
+                    }
+                    _ => {}
+                }
+            }
+            data.truncate(len);
+            for level in 1..=2 {
+                let fill = next();
+                let mut garbage = super::Buffers {
+                    table: Some(Box::new([fill as u16; 1 << 16])),
+                    mem: vec![(fill >> 16) as u8; 400_000],
+                    icf: vec![(fill >> 32) as u32; 70_000],
+                };
+                let mut out = Vec::new();
+                super::deflate_into(&data, level, &mut garbage, &mut out);
+                assert!(
+                    out == super::deflate(&data, level),
+                    "round {round}, {len} bytes, level {level}"
+                );
+            }
+        }
     }
 
     /// The inputs `agrees_with_linked_isal` compares on: mixtures of noise, a small alphabet,

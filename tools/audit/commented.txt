@@ -13,7 +13,6 @@ crates/jmath/src/continued_fraction.rs 0.828
 crates/jmath/src/dd.rs 0.543
 crates/jmath/src/fast_math_exp.rs 0.392
 crates/jmath/src/fast_math_log.rs 0.446
-crates/jmath/src/log.rs 0.506
 crates/jmath/src/normal.rs 1.541
 crates/jmath/src/percentile.rs 1.069
 crates/jmath/src/poisson.rs 0.642

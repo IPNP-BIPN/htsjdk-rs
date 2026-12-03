@@ -4,8 +4,8 @@
 //! `log10`, which `round`, and in which order. `picard-rs` ported the same functions three times,
 //! in three tools, each with `f64::log10` and `f64::round`, and neither is the function Java calls:
 //!
-//! * `Math.log10` is correctly rounded (decision 0006), so [`jmath::math::log10`] is the port and
-//!   `f64::log10` is a different function that usually agrees.
+//! * `Math.log10` is fdlibm's, as on aarch64 Java (decision 0052), so [`jmath::math::log10`] is
+//!   the port and `f64::log10` is a different function that usually agrees.
 //! * `Math.round` is **not** `floor(x + 0.5)` and Rust's `f64::round` is "half away from zero".
 //!   They disagree on `0.49999999999999994` and on every negative half, and `getPhredScoreFrom
 //!   ErrorProbability` takes a negative argument whenever the probability is above 1.
@@ -15,12 +15,8 @@
 //! rather than extrapolating, and the port returns `None` where Java throws
 //! `ArrayIndexOutOfBoundsException`.
 //!
-//! One value in that table is **not** reproduced by construction. The initialiser calls
-//! `Math.pow`, which decision 0007 deferred and decision 0027 bounded at 1 ulp, so the port
-//! computes the table with [`jmath::strict_math::pow`] and the two can differ in the last bit. The
-//! `quality-util` suite is what settles it: the reference's own 101 entries are dumped as bit
-//! patterns, and the difference is measured rather than assumed. Until that golden is committed
-//! the table here is `StrictMath`'s answer, which is stated rather than hidden.
+//! The initialiser calls `Math.pow`, which [`jmath::math::pow`] is: fdlibm's, as on aarch64 Java
+//! (decision 0052); x86-64 Java's intrinsic can differ from it in the last bit.
 
 /// `QualityUtil.errorProbabilityByPhredScore`, the static table of 101 entries.
 ///
@@ -29,13 +25,13 @@
 fn error_probability_table() -> [f64; 101] {
     let mut table = [0.0f64; 101];
     for (i, slot) in table.iter_mut().enumerate() {
-        *slot = 1.0 / jmath::strict_math::pow(10.0, i as f64 / 10.0);
+        *slot = 1.0 / jmath::math::pow(10.0, i as f64 / 10.0);
     }
     table
 }
 
 /// The table built once: the static initialiser runs once in Java too, and rebuilding 101
-/// `strict_math::pow` calls per lookup was most of the fingerprint tools' CPU.
+/// `math::pow` calls per lookup was most of the fingerprint tools' CPU.
 static ERROR_PROBABILITY_BY_PHRED_SCORE: std::sync::LazyLock<[f64; 101]> =
     std::sync::LazyLock::new(error_probability_table);
 
@@ -92,7 +88,7 @@ mod tests {
     fn the_table_is_a_reciprocal_of_a_power_not_a_negative_power() {
         // 1/pow(10, 0.7) and pow(10, -0.7) are different doubles, and the class computes the first.
         let table = error_probability_table();
-        assert_eq!(table[7], 1.0 / jmath::strict_math::pow(10.0, 0.7));
+        assert_eq!(table[7], 1.0 / jmath::math::pow(10.0, 0.7));
         assert_eq!(table[0], 1.0);
     }
 

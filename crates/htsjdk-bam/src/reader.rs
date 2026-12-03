@@ -331,6 +331,31 @@ impl<R: std::io::BufRead> BamStreamReader<R> {
 
     /// `BAMRecordCodec.decode`: `None` where the record's length cannot be read whole.
     pub(crate) fn read_record(&mut self) -> Option<Result<BamRecord, BamStreamError>> {
+        match self.read_bytes()? {
+            Ok(()) => match BamRecord::decode(&self.buf) {
+                Ok(None) => None,
+                Ok(Some((record, _))) => Some(Ok(record)),
+                Err(e) => Some(Err(BamStreamError::Read(ReadError::Record(e)))),
+            },
+            Err(error) => Some(Err(error)),
+        }
+    }
+
+    /// [`Self::read_record`] decoded into `record`.
+    fn read_record_into(&mut self, record: &mut BamRecord) -> Option<Result<(), BamStreamError>> {
+        match self.read_bytes()? {
+            Ok(()) => match record.decode_into(&self.buf) {
+                Ok(None) => None,
+                Ok(Some(_)) => Some(Ok(())),
+                Err(e) => Some(Err(BamStreamError::Read(ReadError::Record(e)))),
+            },
+            Err(error) => Some(Err(error)),
+        }
+    }
+
+    /// The next record's bytes into `buf`, as `BAMRecordCodec.decode` reads them: `None` where its
+    /// length cannot be read whole.
+    fn read_bytes(&mut self) -> Option<Result<(), BamStreamError>> {
         self.buf.clear();
         match read_field(&mut self.input, &mut self.buf, 4) {
             Err(error) => return Some(Err(error.into())),
@@ -348,10 +373,10 @@ impl<R: std::io::BufRead> BamStreamReader<R> {
                 Ok(at_hand) if at_hand.len() >= end - 4 => {
                     self.buf.extend_from_slice(&at_hand[..end - 4]);
                     self.input.consume(end - 4);
-                    return self.decoded();
+                    return Some(Ok(()));
                 }
                 // That was the first field's read finding nothing: it ends there.
-                Ok([]) => return self.decoded(),
+                Ok([]) => return Some(Ok(())),
                 Ok(_) => {}
             }
             let mut from = 4;
@@ -363,15 +388,7 @@ impl<R: std::io::BufRead> BamStreamReader<R> {
                 }
             }
         }
-        self.decoded()
-    }
-
-    fn decoded(&self) -> Option<Result<BamRecord, BamStreamError>> {
-        match BamRecord::decode(&self.buf) {
-            Ok(None) => None,
-            Ok(Some((record, _))) => Some(Ok(record)),
-            Err(e) => Some(Err(BamStreamError::Read(ReadError::Record(e)))),
-        }
+        Some(Ok(()))
     }
 }
 
@@ -416,6 +433,49 @@ fn read_field(
         }
     }
     Ok(got)
+}
+
+impl<R: std::io::BufRead> BamStreamReader<R> {
+    /// The next record into `record`, as [`Iterator::next`] hands it out, reusing the
+    /// allocations of the record it held: a reader that looks at one record at a time and then the
+    /// next allocates only each record's tags. `record` itself is decoded into on the call after,
+    /// so what it held is gone.
+    pub fn read_into(&mut self, record: &mut BamRecord) -> Option<Result<(), BamStreamError>> {
+        if self.failed {
+            return None;
+        }
+        // The record read ahead changes places with `record`, whose allocations then hold the one
+        // after it.
+        let mut after = match self.ahead.take() {
+            Some(None) => return None,
+            Some(Some(Err(error))) => {
+                self.failed = true;
+                return Some(Err(error));
+            }
+            Some(Some(Ok(mut ahead))) => {
+                std::mem::swap(record, &mut ahead);
+                ahead
+            }
+            None => {
+                if let Err(error) = self.read_record_into(record)? {
+                    self.failed = true;
+                    return Some(Err(error));
+                }
+                BamRecord::default()
+            }
+        };
+        // `BAMFileIterator.next` reads the one after before handing this one out, and throws its
+        // failure in this one's place.
+        match self.read_record_into(&mut after) {
+            None => self.ahead = Some(None),
+            Some(Ok(())) => self.ahead = Some(Some(Ok(after))),
+            Some(Err(error)) => {
+                self.failed = true;
+                return Some(Err(error));
+            }
+        }
+        Some(Ok(()))
+    }
 }
 
 impl<R: std::io::BufRead> Iterator for BamStreamReader<R> {
@@ -559,6 +619,7 @@ mod tests {
                 read_bases: b"ACGTACGTAC".to_vec(),
                 base_qualities: vec![30; 10],
                 tags: Default::default(),
+                sam_text: None,
             })
             .collect();
         (h, records)

@@ -59,6 +59,14 @@ jobs:
           python3 tools/audit/comment_density.py --check
           python3 tools/audit/comment_density.py --self-test
 
+      - name: Every host transcendental is classified
+        # A Java Math.* is fdlibm through jmath on every target (decision 0052). A host libm call
+        # that stays is recorded line by line in tools/audit/arithmetic.json with its reason, so a
+        # new one fails here instead of moving a last digit on one machine.
+        run: |
+          python3 tools/audit/arithmetic.py
+          python3 tools/audit/arithmetic.py --self-test
+
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --release
@@ -235,8 +243,8 @@ jobs:
             suites: "downsampling filter histogram sam-text sam-file"
           - group: oracle-backed
             index: "6/21"
-            slug: "sam-empty-field-validator-bai-bai-libdeflate-bam-query"
-            suites: "sam-empty-field validator bai bai-libdeflate bam-query"
+            slug: "sam-stringency-validator-bai-bai-libdeflate-bam-query"
+            suites: "sam-stringency validator bai bai-libdeflate bam-query"
           - group: oracle-backed
             index: "7/21"
             slug: "bam-csi-query-sorting-collection-sbi-build-index-samfiles"
@@ -283,20 +291,20 @@ jobs:
             suites: "cram-slice-blocks cram-record-read cram-record-write cram-crai cram-negotiation"
           - group: oracle-backed
             index: "18/21"
-            slug: "cram-negotiation-libdeflate-cram-file-read-cram-data-loss-cram-name-tokeniser-cram-container"
-            suites: "cram-negotiation-libdeflate cram-file-read cram-data-loss cram-name-tokeniser cram-container"
+            slug: "cram-negotiation-libdeflate-cram-file-read-cram-data-loss-cram-name-tokeniser-cram-shared-reference"
+            suites: "cram-negotiation-libdeflate cram-file-read cram-data-loss cram-name-tokeniser cram-shared-reference"
           - group: oracle-backed
             index: "19/21"
-            slug: "cram-block-cram-rans-cram-rans-order1-cram-preservation-map-cram-substitution-matrix"
-            suites: "cram-block cram-rans cram-rans-order1 cram-preservation-map cram-substitution-matrix"
+            slug: "cram-container-cram-block-cram-rans-cram-rans-order1-cram-preservation-map"
+            suites: "cram-container cram-block cram-rans cram-rans-order1 cram-preservation-map"
           - group: oracle-backed
             index: "20/21"
-            slug: "cram-encoding-map-cram-tag-encoding-map-cram-slice-header-cram-read-features-cram-record-cigar"
-            suites: "cram-encoding-map cram-tag-encoding-map cram-slice-header cram-read-features cram-record-cigar"
+            slug: "cram-substitution-matrix-cram-encoding-map-cram-tag-encoding-map-cram-slice-header-cram-read-features"
+            suites: "cram-substitution-matrix cram-encoding-map cram-tag-encoding-map cram-slice-header cram-read-features"
           - group: oracle-backed
             index: "21/21"
-            slug: "cram-restore-bases-mersenne-twister"
-            suites: "cram-restore-bases mersenne-twister"
+            slug: "cram-record-cigar-cram-restore-bases-mersenne-twister"
+            suites: "cram-record-cigar cram-restore-bases mersenne-twister"
     steps:
       - uses: actions/checkout@v7
 

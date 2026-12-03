@@ -1,6 +1,6 @@
 # 0006. `log` and `log10` are correctly rounded, so round rather than port the intrinsic
 
-**Status:** accepted
+**Status:** superseded by [0052](0052-math-is-fdlibm-on-every-target.md)
 **Date:** 2026-07-21
 **Refines:** [0005](0005-java-math-has-three-implementations.md)
 **Result:** `Math.log` and `Math.log10` are now bit-identical over the whole corpus

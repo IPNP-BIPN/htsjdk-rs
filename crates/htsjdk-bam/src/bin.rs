@@ -23,7 +23,7 @@ pub fn bin_to_level(bin: i32) -> i32 {
         (0..=MAX_BINS).contains(&bin),
         "Bin number must be >=0 and <= 37450"
     );
-    ((((7 * bin + 1) as f64).ln() / 2f64.ln()) / 3.0).floor() as i32
+    ((jmath::math::log((7 * bin + 1) as f64) / jmath::math::log(2.0)) / 3.0).floor() as i32
 }
 
 /// `GenomicIndexUtil.levelToSize`: `2^(29 - 3 * level)`.
@@ -32,7 +32,7 @@ pub fn level_to_size(level: i32) -> i32 {
         (0..=5).contains(&level),
         "Level number must be >=0 and <= 5"
     );
-    2f64.powi(29 - 3 * level) as i32
+    jmath::math::pow(2.0, f64::from(29 - 3 * level)) as i32
 }
 
 /// `GenomicIndexUtil.getBinSummaryString`, which `PrintFileDiagnostics` writes beside every bin.

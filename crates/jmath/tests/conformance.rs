@@ -1,12 +1,11 @@
 //! Conformance against the reference JVM, from the corpus in `tests/data/jmath.csv.gz`.
 //!
-//! `sqrt`, `log`, `log10`, `log1p` and `expm1` are ported and asserted bit-identical over every
-//! point. The rest
-//! delegate to Rust's libm and are measured rather than asserted; that test *fails* if one of
-//! them silently reaches 100%, which would mean a function was ported without decisions 0005
-//! and 0006 being updated to match.
-//!
-//! `exp` was in the first list and is now in the second. See decision 0014.
+//! `jmath::math` is fdlibm on every target (decision 0052), so `sqrt`, `log`, `log10`, `exp`,
+//! `pow`, `log1p` and `expm1` are asserted bit-identical to the corpus's `StrictMath` column on
+//! every point, and to aarch64 Java's `Math` on `tests/data/jmath.aarch64.csv.gz`, which holds every
+//! point where aarch64 and amd64 `Math` disagree. The corpus's `Math` column is amd64 Java's and is
+//! measured rather than asserted: the test *fails* if fdlibm ever matches it everywhere, which
+//! would mean decision 0052's premise is gone.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
@@ -57,21 +56,13 @@ fn agreement_against(column: usize) -> BTreeMap<String, (u64, u64)> {
             "sqrt" => jmath::math::sqrt(x),
             "log" => jmath::math::log(x),
             "log10" => jmath::math::log10(x),
-            // `exp` is WITHDRAWN, not missing: the port was a transcription of GPL2-only
-            // HotSpot source (decision 0014). It stays in the corpus, routed to the system
-            // libm, so its divergence rate is measured and reported rather than the function
-            // quietly disappearing from the table.
-            // Two implementations, measured side by side. The system libm is what decision 0014
-            // left behind when the GPL2 transcription was withdrawn; `strict_exp` is FDLIBM, which
-            // is permissively licensed and is what `StrictMath.exp` is specified to be.
-            "exp" => x.exp(),
-            // `Math.log1p` and `Math.expm1` are `StrictMath`'s, so the FDLIBM ports are the port.
+            "exp" => jmath::math::exp(x),
             "log1p" => jmath::math::log1p(x),
             "expm1" => jmath::math::expm1(x),
             "cbrt" => x.cbrt(),
             "sin" => x.sin(),
             "cos" => x.cos(),
-            "pow" => x.powf(y),
+            "pow" => jmath::math::pow(x, y),
             _ => continue,
         };
         let e = acc.entry(f.to_string()).or_insert((0, 0));
@@ -93,66 +84,84 @@ fn corpus_is_present_and_substantial() {
     );
 }
 
-/// Functions that are bit-identical to `java.lang.Math` over the whole corpus.
+/// `jmath::math` is fdlibm: bit-identical to `java.lang.StrictMath` on every point of the corpus.
 ///
-/// Two routes to exactness, and the distinction matters:
-///
-/// - `sqrt` is free: IEEE-754 mandates its rounding, so every implementation already agrees.
-/// - `log` and `log10` are correctly rounded in the reference, so rounding the true result
-///   suffices and no algorithm port was needed.
-/// - `log1p` and `expm1` have no intrinsic: `Math` delegates to `StrictMath`, which is FDLIBM, and
-///   FDLIBM's notice permits the port (decision 0051).
-///
-/// There was a third route and it is gone. `exp` is *not* correctly rounded, so being exact
-/// required reproducing HotSpot's intrinsic operation by operation, which is a transcription of
-/// GPL2-only source and could not ship under this crate's MIT licence. Withdrawn in decision
-/// 0014.
-///
-/// See decision 0006.
+/// `sqrt` is free (IEEE 754 mandates its rounding); the rest are the FDLIBM 5.3 ports, which is
+/// what `StrictMath` is specified to be and what aarch64 Java's `Math` is (decision 0052).
 #[test]
-fn ported_functions_are_bit_identical_to_the_jvm() {
-    let a = agreement();
-    for f in ["sqrt", "log", "log10", "log1p", "expm1"] {
+fn math_is_strictmath_on_every_point() {
+    let a = agreement_against(3);
+    for f in ["sqrt", "log", "log10", "exp", "pow", "log1p", "expm1"] {
         let (ok, n) = a[f];
         assert_eq!(
             ok,
             n,
-            "`{f}` must match java.lang.Math on all {n} points, got {ok} ({} divergent)",
+            "`{f}` must match java.lang.StrictMath on all {n} points, got {ok} ({} divergent)",
             n - ok
         );
     }
 }
 
-/// Records which functions are not yet bit-identical, and reports the live rate.
-///
-/// The invariant is deliberately "not yet exact" rather than a numeric threshold: a threshold
-/// would need updating every time the corpus or the host libm moves, and would fail for the
-/// wrong reason. Agreement rates here are high (`log10` reaches 99.9956%) and that is exactly
-/// the trap decision 0005 documents: a rate that reads like success is still millions of
-/// differing values across a HaplotypeCaller run.
-///
-/// When one of these is ported, its entry moves to the exact-match list above and the row in
-/// decision 0005 is updated. This test failing means a function became exact without anyone
-/// recording it.
-///
-/// `exp` moved in the other direction. It was exact, by transcription of GPL2-only HotSpot
-/// source, and was withdrawn in decision 0014 because that transcription could not ship under
-/// this crate's MIT licence. Its rate here is the system libm's, and the gap between that rate
-/// and 100% is the exact size of what the licence costs.
+/// `jmath::math` is aarch64 Java 17's `Math`, on every point where that differs from amd64 Java's
+/// and on every special and subnormal input (`tests/data/jmath.aarch64.csv.gz`, made by
+/// `JMathDump.java` on arm64 Java 17.0.21.1; see `tools/jmath-conformance/README.md`).
 #[test]
-fn unported_functions_are_not_yet_exact() {
+fn math_is_aarch64_java_math() {
+    let p =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/jmath.aarch64.csv.gz");
+    let f = std::fs::File::open(&p).unwrap_or_else(|e| panic!("open {}: {e}", p.display()));
+    let mut per: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    let mut wrong = Vec::new();
+    for line in BufReader::new(flate2::read::GzDecoder::new(f)).lines() {
+        let line = line.unwrap();
+        if line.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<&str> = line.split(',').collect();
+        let (x, y) = match fields[1].split_once(':') {
+            Some((a, b)) => (bits(a), bits(b)),
+            None => (bits(fields[1]), f64::NAN),
+        };
+        let ours = match fields[0] {
+            "log" => jmath::math::log(x),
+            "log10" => jmath::math::log10(x),
+            "exp" => jmath::math::exp(x),
+            "pow" => jmath::math::pow(x, y),
+            "log1p" => jmath::math::log1p(x),
+            "expm1" => jmath::math::expm1(x),
+            other => panic!("unexpected function {other}"),
+        };
+        let e = per.entry(fields[0].to_string()).or_insert((0, 0));
+        e.1 += 1;
+        if same(ours, bits(fields[2])) {
+            e.0 += 1;
+        } else if wrong.len() < 5 {
+            wrong.push(format!("{line}: ours {:x}", ours.to_bits()));
+        }
+    }
+    assert_eq!(per.len(), 6, "{per:?}");
+    assert!(per.values().map(|(_, n)| n).sum::<u64>() > 9_000, "{per:?}");
+    assert!(wrong.is_empty(), "{per:?}\n{}", wrong.join("\n"));
+}
+
+/// amd64 Java's `Math` is not fdlibm, and is measured rather than asserted: `log`, `log10`, `exp`
+/// and `pow` are HotSpot x86-64 intrinsics, `cbrt`, `sin` and `cos` are not ported at all (they
+/// are the host's here). The rates are printed; the test fails only if one reaches 100%, which
+/// would mean decision 0052 (or 0005) describes a gap that has closed.
+#[test]
+fn amd64_math_is_not_fdlibm() {
     let a = agreement();
     let mut report = Vec::new();
-    for f in ["exp", "pow", "cbrt", "sin", "cos"] {
+    for f in ["log", "log10", "exp", "pow", "cbrt", "sin", "cos"] {
         let (ok, n) = a[f];
         report.push(format!("{f}={:.4}%", 100.0 * ok as f64 / n as f64));
         assert!(
             ok < n,
-            "`{f}` is now bit-identical to the JVM over all {n} points. If it was ported, move \
-             it to the exact-match test and update decision 0005."
+            "`{f}` is now bit-identical to amd64 java.lang.Math over all {n} points: update \
+             decisions 0005 and 0052."
         );
     }
-    println!("agreement with java.lang.Math: {}", report.join("  "));
+    println!("agreement with amd64 java.lang.Math: {}", report.join("  "));
 }
 
 /// FDLIBM is what `StrictMath.exp` is specified to be, and this checks that on every point.
@@ -404,17 +413,18 @@ fn the_exp_gap_is_measured_for_both_stand_ins() {
 
 /// `log1p` and `expm1` are FDLIBM against the `StrictMath` column as well, on every point.
 ///
-/// The `Math` column is asserted in [`ported_functions_are_bit_identical_to_the_jvm`]; this one is
-/// the specification's claim, and the two passing together is the corpus showing that `Math`
-/// delegates to `StrictMath` for these two rather than the source saying so.
+/// The corpus's `Math` column agrees with `StrictMath` for these two on amd64 as well: `Math`
+/// delegates to `StrictMath` for them on every JVM (decision 0051).
 #[test]
 fn strict_log1p_and_expm1_are_strictmath() {
-    let a = agreement_against(3);
-    for f in ["log1p", "expm1"] {
-        let (ok, n) = a[f];
-        assert_eq!(
-            ok, n,
-            "`{f}` must match java.lang.StrictMath on all {n} points, got {ok}"
-        );
+    for column in [3, 2] {
+        let a = agreement_against(column);
+        for f in ["log1p", "expm1"] {
+            let (ok, n) = a[f];
+            assert_eq!(
+                ok, n,
+                "`{f}` must match column {column} on all {n} points, got {ok}"
+            );
+        }
     }
 }

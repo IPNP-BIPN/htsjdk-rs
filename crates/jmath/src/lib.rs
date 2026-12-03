@@ -10,9 +10,13 @@
 //!
 //! | | portable? | used by |
 //! |---|---|---|
-//! | [`math`] (`java.lang.Math`) | **no**, HotSpot intrinsic (but `log1p` and `expm1` are `StrictMath`'s) | `RecalDatum.log10`, `MathUtils.pow` |
+//! | [`math`] (`java.lang.Math`) | **no**, HotSpot intrinsics on x86-64; fdlibm on aarch64 | `RecalDatum.log10`, `MathUtils.pow` |
 //! | [`strict_math`] (`java.lang.StrictMath`) | yes, fdlibm | rarely in GATK |
 //! | [`fast_math`] (`commons-math3 FastMath`) | yes, pure Java | `MathUtils` |
+//!
+//! [`math`] is the port's `java.lang.Math`, and it is fdlibm on every target (decision 0052): what
+//! aarch64 Java 17 computes, bit for bit, so the port's output does not depend on the machine. It
+//! may differ from x86-64 Java's in the last digit, where HotSpot's intrinsics are not fdlibm.
 //!
 //! A ported call site must name the same one the reference used. That is why there is no
 //! top-level `jmath::exp`: a single blessed entry point is precisely the API shape that lets a
@@ -30,7 +34,6 @@ pub mod fast_math_exp;
 pub mod fast_math_log;
 pub mod fast_math_tables;
 pub mod gamma;
-mod log;
 pub mod mersenne_twister;
 pub mod normal;
 pub mod percentile;
@@ -39,11 +42,18 @@ pub mod saddle_point;
 pub mod strict_exp;
 pub mod strict_expm1;
 pub mod strict_log;
+pub mod strict_log10;
 pub mod strict_log1p;
 pub mod strict_pow;
 pub mod to_string;
 
-/// `java.lang.Math`. Platform-specific HotSpot intrinsics; the target for most GATK call sites.
+/// `java.lang.Math`, as aarch64 Java 17 computes it: fdlibm on every target (decision 0052).
+///
+/// On aarch64 HotSpot's `Math.log`, `log10`, `exp`, `pow`, `log1p` and `expm1` equal `StrictMath`'s
+/// bit for bit (0 of 1,000,000 random inputs each, and every corpus point, Java 17.0.21.1). On x86-64 four of
+/// them are intrinsics that are not fdlibm, so x86-64 GATK's output depends on the machine it ran
+/// on. The port takes the aarch64 answer everywhere: hardware-independent, equal to arm64 Java, and
+/// possibly an ulp away from x86-64 Java. There is deliberately no `cfg` here.
 pub mod math {
     /// IEEE-754 mandates a correctly-rounded square root, so every implementation agrees
     /// exactly and Rust's is already bit-identical. Verified over the whole corpus.
@@ -52,21 +62,33 @@ pub mod math {
         x.sqrt()
     }
 
-    /// `Math.log`. Measured to be correctly rounded, so the port rounds the true result once
-    /// rather than reproducing HotSpot's intrinsic.
+    /// `Math.log`, which is `StrictMath.log` on aarch64. See [`crate::strict_log`].
     #[inline]
     pub fn log(x: f64) -> f64 {
-        crate::log::log(x)
+        crate::strict_log::log(x)
     }
 
-    /// `Math.log10`. Correctly rounded, as above.
+    /// `Math.log10`, which is `StrictMath.log10` on aarch64. See [`crate::strict_log10`].
     #[inline]
     pub fn log10(x: f64) -> f64 {
-        crate::log::log10(x)
+        crate::strict_log10::log10(x)
     }
 
-    /// `Math.log1p`, which is `StrictMath.log1p`: the JDK declares it as a call to it and HotSpot
-    /// has no intrinsic for it, so the FDLIBM port is exact here too (decision 0051).
+    /// `Math.exp`, which is `StrictMath.exp` on aarch64: HotSpot has no `exp` stub there. See
+    /// [`crate::strict_exp`].
+    #[inline]
+    pub fn exp(x: f64) -> f64 {
+        crate::strict_exp::exp(x)
+    }
+
+    /// `Math.pow`, which is `StrictMath.pow` on aarch64. See [`crate::strict_pow`].
+    #[inline]
+    pub fn pow(x: f64, y: f64) -> f64 {
+        crate::strict_pow::pow(x, y)
+    }
+
+    /// `Math.log1p`, which is `StrictMath.log1p` on every JVM: the JDK declares it as a call to it
+    /// and HotSpot has no intrinsic for it (decision 0051).
     #[inline]
     pub fn log1p(x: f64) -> f64 {
         crate::strict_log1p::log1p(x)
@@ -126,18 +148,6 @@ pub mod math {
             value as i64
         }
     }
-
-    // `Math.exp` is WITHDRAWN, not missing. It was implemented as an operation-by-operation
-    // transcription of HotSpot's x86 intrinsic, and that source file is GPL2 *only*, with no
-    // Classpath Exception, so the transcription could not be published under this crate's MIT
-    // licence. Removed in decision 0014. `Math.exp` now has the same status as `Math.pow`:
-    // unported, with the reason recorded rather than the gap left unexplained.
-    //
-    // `strict_math::exp` is NOT a substitute for it, and decision 0025 measured why: FDLIBM agrees
-    // with `Math.exp` on 98.6443% of the corpus where the system libm agrees on 99.9711%. The
-    // permissive implementation is the *worse* stand-in for the intrinsic, and it would have been
-    // easy to assume the opposite. What both agree on is the size of the gap: no divergence
-    // exceeds 1 ulp.
 }
 
 /// `java.lang.StrictMath`. fdlibm, portable by specification.
@@ -165,6 +175,12 @@ pub mod strict_math {
     #[inline]
     pub fn log(x: f64) -> f64 {
         crate::strict_log::log(x)
+    }
+
+    /// `StrictMath.log10`, FDLIBM's `e_log10.c` on [`log`]. See [`crate::strict_log10`].
+    #[inline]
+    pub fn log10(x: f64) -> f64 {
+        crate::strict_log10::log10(x)
     }
 
     /// `StrictMath.pow`, exact over every point of the conformance corpus.

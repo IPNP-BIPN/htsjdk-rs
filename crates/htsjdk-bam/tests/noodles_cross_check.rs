@@ -55,6 +55,7 @@ fn record(name: &str, ref_index: i32, start: i32) -> BamRecord {
         read_bases: b"ACGT".to_vec(),
         base_qualities: vec![30, 31, 32, 33],
         tags: Default::default(),
+        sam_text: None,
     }
 }
 
