@@ -17,6 +17,8 @@ htsjdk-bgzf = { path = "../htsjdk-bgzf" }
 # and Math.round, and both have a port here rather than an equivalent in std.
 jmath = { path = "../jmath" }
 md-5 = "0.11"
+# SortingCollection sorts each batch as `Arrays.parallelSort` does; the sort is stable either way.
+rayon = "1.12.0"
 
 [dev-dependencies]
 md-5 = "0.11"

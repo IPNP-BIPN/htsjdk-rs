@@ -316,8 +316,10 @@ where
     if fields.len() < NUM_REQUIRED_FIELDS {
         return Err(ParseError::NotEnoughFields(fields.len()));
     }
-    for (i, f) in fields.iter().enumerate() {
-        if f.is_empty() {
+    // 5.0.0 reports an empty field through the stringency and parses on: an empty number is
+    // then fatal, an empty name, CIGAR, SEQ or QUAL is kept, and an empty tag is dropped.
+    if let Some(i) = fields.iter().position(|f| f.is_empty()) {
+        if stringency.rejects() {
             return Err(ParseError::EmptyField(i));
         }
     }
@@ -417,7 +419,10 @@ where
     };
 
     let mut tags = Tags::with_capacity(fields.len() - NUM_REQUIRED_FIELDS);
-    for field in &fields[NUM_REQUIRED_FIELDS..] {
+    for field in fields[NUM_REQUIRED_FIELDS..]
+        .iter()
+        .filter(|f| !f.is_empty())
+    {
         let (tag, value) = parse_tag(field)?;
         tags.insert(tag, value);
     }

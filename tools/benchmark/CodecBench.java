@@ -37,11 +37,16 @@ public class CodecBench {
   /** One discarded run for the JIT, as `BgzfBench` does, then `reps` timed ones. */
   static void time(String name, Op op) throws Exception {
     op.run();
+    Usage usage = new Usage();
     for (int r = 0; r < reps; r++) {
+      double began = Usage.begin();
       long t0 = System.nanoTime();
       op.run();
-      System.out.printf(Locale.ROOT, "java_%s_run%d_secs=%.6f%n", name, r, (System.nanoTime() - t0) / 1e9);
+      long t1 = System.nanoTime();
+      usage.end(began);
+      System.out.printf(Locale.ROOT, "java_%s_run%d_secs=%.6f%n", name, r, (t1 - t0) / 1e9);
     }
+    usage.print(name, reps);
   }
 
   /**
@@ -124,15 +129,20 @@ public class CodecBench {
       boolean decode = mode.equals("touched");
       // Run -1 is the JIT's. A fresh read before every run, untimed: decoding is what makes the
       // encoder leave the verbatim branch, so a write must not see records an earlier one touched.
+      Usage usage = new Usage();
       for (int r = -1; r < reps; r++) {
         List<VariantContext> records = readVcf(corpus, decode);
+        double began = Usage.begin();
         long t0 = System.nanoTime();
         writeVcf(out, header, records);
+        long t1 = System.nanoTime();
         if (r >= 0) {
+          usage.end(began);
           System.out.printf(
-              "java_vcf_write_%s_run%d_secs=%.6f%n", mode, r, (System.nanoTime() - t0) / 1e9);
+              "java_vcf_write_%s_run%d_secs=%.6f%n", mode, r, (t1 - t0) / 1e9);
         }
       }
+      usage.print("vcf_write_" + mode, reps);
     }
   }
 

@@ -55,7 +55,7 @@ const CASES: &[&str] = &[
 ];
 
 fn write_bgzf(input: &[u8], level: u32) -> Vec<u8> {
-    let mut w = BgzfWriter::with_level(Vec::new(), level);
+    let mut w = BgzfWriter::with_deflater(Vec::new(), level, htsjdk_bgzf::Deflater::Jdk);
     w.write_all(input).unwrap();
     w.into_inner().unwrap()
 }

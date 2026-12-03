@@ -117,6 +117,31 @@
       ]
     },
     {
+      "id": "bgzf-libdeflate",
+      "title": "BGZF blocks, htsjdk 5.0.0's default deflater",
+      "status": "oracle-backed",
+      "harness": "tools/bgzf-conformance",
+      "why": "htsjdk 5.0.0 deflates with libdeflate whenever its native library loads, and BgzfWriter's default follows it. The image turns libdeflate off for every other suite (decision 0047), so this one turns it back on.",
+      "java_props": [
+        "-Dsamjdk.use_libdeflate=true"
+      ],
+      "compare": {
+        "mode": "regex",
+        "pattern": "\\(\"(\\w+)\", (\\d+), (\\d+), \"([0-9a-f]{32})\"\\)",
+        "key_groups": [
+          0,
+          1
+        ],
+        "why": "The corpus is a literal array in the Rust test rather than a .txt.gz, so both sides are read with the same pattern; only the shared cases are compared, since the test carries cases the dump does not emit."
+      },
+      "cases": [
+        {
+          "dump": "B",
+          "golden": "crates/htsjdk-bgzf/tests/data/bgzf_libdeflate.txt"
+        }
+      ]
+    },
+    {
       "id": "bgzf-termination",
       "title": "BGZF file termination",
       "status": "oracle-backed",
@@ -137,6 +162,22 @@
       ]
     },
     {
+      "id": "bgzf-seek",
+      "title": "BGZF seek by virtual file pointer",
+      "status": "oracle-backed",
+      "harness": "tools/bgzf-conformance",
+      "why": "BlockCompressedInputStream.seek is what every indexed query stands on, and it is stricter and odder than a seek: an offset may equal its block's length only where the rest of the file is nothing or the terminator, a seek to an empty block lands in the block after it, a seek into the block already held uses that block's whole length whatever has been read of it, and a block whose framing is refused is passed over for the next one rather than thrown. The dump carries its files, so the port reads the same bytes whatever its own deflater writes.",
+      "compare": {
+        "mode": "keyed"
+      },
+      "cases": [
+        {
+          "dump": "SeekDump",
+          "golden": "crates/htsjdk-bgzf/tests/data/seek.txt.gz"
+        }
+      ]
+    },
+    {
       "id": "bam-codec",
       "title": "BAM record codec",
       "status": "oracle-backed",
@@ -149,6 +190,23 @@
         {
           "dump": "BamCodecDump",
           "golden": "crates/htsjdk-bam/tests/data/bam_codec.txt.gz"
+        }
+      ]
+    },
+    {
+      "id": "bam-empty-block",
+      "title": "Empty BGZF blocks inside a BAM",
+      "status": "oracle-backed",
+      "harness": "tools/bam-conformance",
+      "why": "htsjdk 5.0.0's BlockCompressedInputStream returns -1 to a read call that starts at an empty block and returns short at one met partway, and BAMFileReader reads each field with its own call: so an empty block before the end of a BAM is invisible inside a field, ends the records silently at a record's length, and is a premature EOF anywhere else. 6.0.0 skips them; BamReader::with_empty_blocks reads as 5.0.0 does.",
+      "compare": {
+        "mode": "keyed"
+      },
+      "cases": [
+        {
+          "dump": "BamEmptyBlockDump",
+          "golden": "crates/htsjdk-bam/tests/data/bam_empty_block.txt.gz",
+          "why": "29 rows (the uncompressed BAM and 28 cases) from a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64, -Dsamjdk.use_libdeflate=false), not yet from the pinned container. The rows hold no compressed bytes, so the platform's zlib does not enter."
         }
       ]
     },
@@ -393,6 +451,23 @@
       ]
     },
     {
+      "id": "sam-empty-field",
+      "title": "An empty SAM field at each stringency",
+      "status": "oracle-backed",
+      "harness": "tools/sam-text-conformance",
+      "why": "htsjdk 5.0.0 reports an empty field through the stringency, so only STRICT refuses on that alone; LENIENT and SILENT parse on, where an empty number is fatal, an empty name, CIGAR, SEQ or QUAL is kept and an empty tag is dropped.",
+      "compare": {
+        "mode": "named"
+      },
+      "cases": [
+        {
+          "dump": "SamEmptyFieldDump",
+          "golden": "crates/htsjdk-bam/tests/data/sam_empty_field.txt.gz",
+          "why": "64 rows from a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64), not yet from the pinned container. Nothing in it depends on the platform."
+        }
+      ]
+    },
+    {
       "id": "validator",
       "title": "SamFileValidator, in its own words",
       "status": "oracle-backed",
@@ -420,6 +495,81 @@
         {
           "dump": "BaiDump",
           "golden": "crates/htsjdk-bam/tests/data/bai.txt.gz"
+        }
+      ]
+    },
+    {
+      "id": "bai-libdeflate",
+      "title": "BAM index (write side), htsjdk 5.0.0's default deflater",
+      "status": "oracle-backed",
+      "harness": "tools/bam-conformance",
+      "why": "BamWriter::new deflates as htsjdk 5.0.0 does by default, with libdeflate, and a BAI records block addresses, so the index follows the deflater as the BAM does. The image turns libdeflate off for every other suite (decision 0047); this one turns it back on.",
+      "java_props": [
+        "-Dsamjdk.use_libdeflate=true"
+      ],
+      "compare": {
+        "mode": "keyed"
+      },
+      "cases": [
+        {
+          "dump": "BaiDump",
+          "golden": "crates/htsjdk-bam/tests/data/bai_libdeflate.txt.gz"
+        }
+      ]
+    },
+    {
+      "id": "bam-query",
+      "title": "Indexed BAM queries end to end",
+      "status": "oracle-backed",
+      "harness": "tools/bam-conformance",
+      "why": "query, queryAlignmentStart and queryUnmapped over a BAM and BAI that 5.0.0 writes itself: the chunks of each interval merged, a seek to each chunk and records read while the pointer is before its end, then the interval filter, which counts placed unmapped reads as overlapping and refuses unoptimized intervals. The dump carries its files, so the port reads the same bytes whatever its own deflater writes.",
+      "compare": {
+        "mode": "keyed",
+        "skip_kinds": [
+          "bam",
+          "bai"
+        ],
+        "$why": "The bam and bai rows are the files the queries run on, and their bytes are the JVM's zlib, which may differ between this laptop and the container. The query rows do not depend on them, and the port is tested on the committed files."
+      },
+      "cases": [
+        {
+          "dump": "BamQueryDump",
+          "golden": "crates/htsjdk-bam/tests/data/bam_query.txt.gz",
+          "why": "From a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64, -Dsamjdk.use_libdeflate=false); CI re-derives it. The bam and bai rows hold the JDK zlib's bytes, the query rows do not depend on them."
+        }
+      ]
+    },
+    {
+      "id": "bam-csi-query",
+      "title": "Indexed BAM queries through a CSI index",
+      "status": "oracle-backed",
+      "harness": "tools/bam-conformance",
+      "why": "CSIIndex is not a BAI with other parameters: there is no linear index, so a query's minimum offset is the l_offset of the lowest-level bin holding its start, else of a sibling to its left, else of a parent; the bins come from min_shift and depth; getStartOfLastLinearBin is the last bin's l_offset in the file, pseudo-bins included, so queryUnmapped on samtools' default CSI seeks to 0 and fails. htsjdk reads CSI and does not write it, so the dump queries a committed BAM through two CSIs samtools 1.25 wrote (min shift 14 and 10).",
+      "compare": {
+        "mode": "keyed"
+      },
+      "cases": [
+        {
+          "dump": "BamCsiQueryDump",
+          "golden": "crates/htsjdk-bam/tests/data/bam_csi_query.txt.gz",
+          "why": "From a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64, -Dsamjdk.use_libdeflate=false); CI re-derives it. The one refusal's message names the BAM's path, which the dump writes as <dir>."
+        }
+      ]
+    },
+    {
+      "id": "sorting-collection",
+      "title": "SortingCollection: what comes back after spills",
+      "status": "oracle-backed",
+      "harness": "tools/bam-conformance",
+      "why": "Every sort that does not fit in memory goes through SortingCollection, and its order is not only the comparator's: equal records come back in the order they were added, because each batch goes through Arrays.parallelSort, which is stable for objects, and the MergingIterator's TreeSet breaks a tie between runs by the run's serial number. A batch spills on the NEXT add, so exactly maxRecordsInRam records never touch the disk, and the last batch spills at doneAdding only if something already has; zero is refused by the constructor. The dump sorts 500 records on keys 0..19 under eight maxRecordsInRam values and records both the order and the number of temporary files.",
+      "compare": {
+        "mode": "keyed"
+      },
+      "cases": [
+        {
+          "dump": "SortingCollectionDump",
+          "golden": "crates/htsjdk-bam/tests/data/sorting_collection.txt.gz",
+          "why": "From a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64); CI re-derives it. Nothing in it depends on the platform."
         }
       ]
     },
@@ -484,6 +634,47 @@
         {
           "dump": "TabixIndexDump",
           "golden": "crates/htsjdk-tribble/tests/data/tabix_index.txt.gz"
+        }
+      ]
+    },
+    {
+      "id": "tabix-query",
+      "title": "Tabix queries: TabixReader lines and TabixFeatureReader VCF records",
+      "status": "oracle-backed",
+      "harness": "tools/tabix-conformance",
+      "why": "TabixReader is the C tabix's query rather than BAMFileSpan's: chunks below the linear index's minimum dropped, contained chunks dropped, overlaps cut, chunks in one block merged; a line's interval from its preset (REF's length or an INFO END= found only at the start or after a ';', BED's end column); the iteration stopping at the first line on another contig or past the end. TabixFeatureReader then filters again by the decoded record. The dump writes a VCF and a BED with their .tbi and answers 88 line queries and 8 VCF queries.",
+      "compare": {
+        "mode": "keyed",
+        "skip_kinds": [
+          "file"
+        ],
+        "$why": "The file rows are the data and index the queries run on, BGZF by the JVM's zlib, which may differ between this laptop and the container; the query rows do not depend on them, and the port is tested on the committed files."
+      },
+      "cases": [
+        {
+          "dump": "TabixQueryDump",
+          "golden": "crates/htsjdk-tribble/tests/data/tabix_query.txt.gz",
+          "why": "From a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64, -Dsamjdk.use_libdeflate=false); CI re-derives it."
+        }
+      ]
+    },
+    {
+      "id": "vcf-gz-on-the-fly",
+      "title": "A .vcf.gz and its .tbi written in one pass",
+      "status": "oracle-backed",
+      "harness": "tools/vcf-conformance",
+      "why": "VariantContextWriterBuilder on a block-compressed output: VCFWriter over a BlockCompressedOutputStream with a TabixIndexCreator fed each record's virtual pointer before its line, finalized at close after the last block is flushed and the terminator written, so the last chunk ends at the terminator. A dictionary only sizes the builder, but a contig it does not name is a NullPointerException. The index carries block addresses, so it follows the deflater: the suite runs with 5.0.0's default, libdeflate, which the port's BgzfWriter also defaults to, and compares both files' bytes.",
+      "java_props": [
+        "-Dsamjdk.use_libdeflate=true"
+      ],
+      "compare": {
+        "mode": "keyed"
+      },
+      "cases": [
+        {
+          "dump": "VcfGzOnTheFlyDump",
+          "golden": "crates/htsjdk-vcf/tests/data/vcf_gz_on_the_fly.txt.gz",
+          "why": "From a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64, -Dsamjdk.use_libdeflate=true); CI re-derives it."
         }
       ]
     },
@@ -1458,6 +1649,25 @@
       ]
     },
     {
+      "id": "cram-negotiation-libdeflate",
+      "title": "CRAM codec negotiation, htsjdk 5.0.0's default deflater",
+      "status": "oracle-backed",
+      "harness": "tools/cram-conformance",
+      "why": "A tag's trial compares GZIP's length with rANS Nx16's, so the deflater can move the choice: under libdeflate, htsjdk 5.0.0's default, a one-byte block goes to rANS Nx16 where the JDK's zlib keeps it on GZIP. The CRAM writer deflates with libdeflate by default, so its choices are checked against 5.0.0 with libdeflate on. The image turns libdeflate off for every other suite (decision 0047); this one turns it back on.",
+      "java_props": [
+        "-Dsamjdk.use_libdeflate=true"
+      ],
+      "compare": {
+        "mode": "lines"
+      },
+      "cases": [
+        {
+          "dump": "CramNegotiationDump",
+          "golden": "crates/htsjdk-cram/tests/data/cram_negotiation_libdeflate.txt.gz"
+        }
+      ]
+    },
+    {
       "id": "cram-file-read",
       "status": "oracle-backed",
       "title": "A whole CRAM file, from its first byte to its blocks",
@@ -1502,6 +1712,23 @@
           "dump": "CramDataLossDump",
           "golden": "crates/htsjdk-cram/tests/data/cram_data_loss.txt.gz",
           "why": "19 rows: the reference, five inputs, six CRAMs as 5.0.0 wrote them and six read-backs. From a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64, -Dsamjdk.use_libdeflate=false), not yet from the pinned container; CI re-derives every row but the cram ones there (see compare)."
+        }
+      ]
+    },
+    {
+      "id": "cram-name-tokeniser",
+      "title": "CRAM 3.1 read names past 0x7F",
+      "status": "oracle-backed",
+      "harness": "tools/cram-conformance",
+      "why": "htsjdk 5.0.0's name tokeniser splits a name into UTF-16 chars, writes a one-char fragment as its low byte and a longer one as US-ASCII, and decodes a char byte sign-extended into a buffer of the declared length. So a name past 0x7F comes back changed, zero-padded, or fails with BufferOverflowException; the port encodes to the same bytes and decodes to the same bytes or the same failure.",
+      "compare": {
+        "mode": "named"
+      },
+      "cases": [
+        {
+          "dump": "CramNameTokeniserDump",
+          "golden": "crates/htsjdk-cram/tests/data/cram_name_tokeniser.txt.gz",
+          "why": "33 rows from a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64, -Dfile.encoding=UTF-8, the oracle image's charset), not yet from the pinned container. The tokeniser's streams are rANS Nx16, which does not depend on the platform."
         }
       ]
     },

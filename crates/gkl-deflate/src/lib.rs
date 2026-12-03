@@ -75,11 +75,13 @@ pub fn deflate(data: &[u8], level: usize) -> Vec<u8> {
 pub struct ReusableDeflater {
     state: deflate::Deflater,
     fresh: bool,
+    /// GKL's levels 1 and 2, which are igzip's and keep their own buffers.
+    igzip: Option<(usize, igzip::Buffers)>,
 }
 
 impl ReusableDeflater {
-    /// `level` is 1 to 9 for [`Flavour::Jdk`] and 3 to 9 for [`Flavour::Gkl`], as in
-    /// [`deflate_flavour`].
+    /// `level` is 1 to 9: zlib's for [`Flavour::Jdk`], and for [`Flavour::Gkl`] [`deflate_gkl`]'s,
+    /// igzip at 1 and 2.
     pub fn new(level: usize, flavour: Flavour) -> Self {
         match flavour {
             Flavour::Jdk => assert!(
@@ -88,20 +90,32 @@ impl ReusableDeflater {
             ),
             Flavour::Gkl { .. } => {
                 assert!(
-                    (3..=9).contains(&level),
-                    "GKL levels 1 and 2 are igzip's; got {level}"
-                )
+                    (1..=9).contains(&level),
+                    "level must be 1 to 9, got {level}"
+                );
+                if level <= 2 {
+                    return ReusableDeflater {
+                        // Never run: igzip answers every block.
+                        state: deflate::Deflater::new(3, flavour),
+                        fresh: true,
+                        igzip: Some((level, igzip::Buffers::default())),
+                    };
+                }
             }
         }
         ReusableDeflater {
             state: deflate::Deflater::new(level, flavour),
             fresh: true,
+            igzip: None,
         }
     }
 
     /// Replaces `out`'s contents with `data`'s deflate stream. `out`'s allocation joins the state's
     /// and comes back, so a caller that keeps passing the same vector allocates nothing.
     pub fn deflate_into(&mut self, data: &[u8], out: &mut Vec<u8>) {
+        if let Some((level, buffers)) = &mut self.igzip {
+            return igzip::deflate_into(data, *level, buffers, out);
+        }
         if !std::mem::take(&mut self.fresh) {
             self.state.reset();
         }
@@ -190,21 +204,17 @@ mod reuse_tests {
             Flavour::Gkl { sse42: true },
             Flavour::Gkl { sse42: false },
         ] {
-            let levels = if flavour == Flavour::Jdk {
-                1..=9
-            } else {
-                3..=9
-            };
-            for level in levels {
+            for level in 1..=9 {
                 let mut reused = ReusableDeflater::new(level, flavour);
                 let mut out = Vec::new();
                 for input in inputs {
                     reused.deflate_into(input, &mut out);
-                    assert_eq!(
-                        out,
-                        deflate_flavour(input, level, flavour),
-                        "{flavour:?} {level}"
-                    );
+                    let fresh = if level <= 2 && flavour != Flavour::Jdk {
+                        igzip::deflate(input, level)
+                    } else {
+                        deflate_flavour(input, level, flavour)
+                    };
+                    assert_eq!(out, fresh, "{flavour:?} {level}");
                 }
             }
         }

@@ -879,6 +879,161 @@ fn read_header(bytes: &[u8]) -> Result<(Codec, usize), Bcf2Error> {
     ))
 }
 
+/// The record at `at` in `bytes`, and where the next one starts.
+fn decode_record(
+    codec: &mut Codec,
+    bytes: &[u8],
+    at: usize,
+    parsing: GenotypeParsing,
+) -> Result<(VariantContext, usize), Bcf2Error> {
+    let mut cursor = Cursor::new(&bytes[at..]);
+    let sites_size = Bcf2Type::Int32.read(&mut cursor)?;
+    let genotypes_size = Bcf2Type::Int32.read(&mut cursor)?;
+    let block = |offset: usize, size: i32| -> Result<&[u8], Bcf2Error> {
+        if size < 0 {
+            return Err(Bcf2Error::tribble(format!("Invalid block size {size}")));
+        }
+        let begin = (offset).min(bytes.len());
+        let end = offset + size as usize;
+        if end > bytes.len() {
+            return Err(Bcf2Error::tribble(format!(
+                "Failed to read next complete record: expected {size} bytes but read only {} \
+                 after 0 iterations",
+                bytes.len() - begin
+            )));
+        }
+        Ok(&bytes[begin..end])
+    };
+    let sites_at = (at + 8).min(bytes.len());
+    let sites = block(sites_at, sites_size)?;
+    let genotypes_at = sites_at + sites_size as usize;
+    // The sites block is decoded before the genotype block is read.
+    let (vc, n_format_fields) = codec.decode_sites(sites)?;
+    let genotypes = block(genotypes_at, genotypes_size)?;
+    let vc = codec.attach_genotypes(vc, n_format_fields, genotypes, parsing)?;
+    Ok((vc, genotypes_at + genotypes_size as usize))
+}
+
+/// A failure of [`Bcf2StreamReader`]: the input itself, or what [`read_bcf_with`] would report.
+#[derive(Debug)]
+pub enum Bcf2StreamError {
+    Io(std::io::Error),
+    Bcf2(Bcf2Error),
+}
+
+impl From<std::io::Error> for Bcf2StreamError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl From<Bcf2Error> for Bcf2StreamError {
+    fn from(error: Bcf2Error) -> Self {
+        Self::Bcf2(error)
+    }
+}
+
+/// Appends up to `n` more bytes of `input` to `buf`, fewer only at the end of the input.
+fn read_up_to(input: &mut impl std::io::Read, buf: &mut Vec<u8>, n: u64) -> std::io::Result<()> {
+    // Not `take(n).read_to_end`: on a reader without `read_buf` that zeroes all of `buf`'s spare
+    // capacity on every call, and `buf` is the reused record. A step at a time, so a damaged
+    // length cannot size the buffer.
+    let mut left = n;
+    while left > 0 {
+        let start = buf.len();
+        buf.resize(start + left.min(1 << 12) as usize, 0);
+        let read = input.read(&mut buf[start..]);
+        buf.truncate(start + *read.as_ref().unwrap_or(&0));
+        match read {
+            Ok(0) => break,
+            Ok(got) => left -= got as u64,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// A BCF file read one record at a time from an uncompressed stream (wrap a BGZF file in
+/// `htsjdk_bgzf::BgzfReader`), decoding each record as [`read_bcf_with`] does, so that only
+/// the header and one record are held at once.
+pub struct Bcf2StreamReader<R> {
+    input: R,
+    codec: Codec,
+    parsing: GenotypeParsing,
+    record: Vec<u8>,
+    failed: bool,
+}
+
+impl<R: std::io::Read> Bcf2StreamReader<R> {
+    /// Reads the magic and the header; a malformed header fails as [`read_bcf_header`] does.
+    pub fn new(mut input: R, parsing: GenotypeParsing) -> Result<Self, Bcf2StreamError> {
+        let mut head = Vec::new();
+        read_up_to(&mut input, &mut head, 9)?;
+        if let Some(size) = head.get(5..9) {
+            let size = i32::from_le_bytes(size.try_into().unwrap());
+            if size > 0 && size <= MAX_HEADER_SIZE {
+                read_up_to(&mut input, &mut head, size as u64)?;
+            }
+        }
+        let (codec, _) = read_header(&head)?;
+        Ok(Self {
+            input,
+            codec,
+            parsing,
+            record: Vec::new(),
+            failed: false,
+        })
+    }
+
+    pub fn header(&self) -> &VcfHeader {
+        &self.codec.header
+    }
+
+    pub fn codec_version(&self) -> crate::header_parse::VcfVersion {
+        self.codec.codec_version
+    }
+
+    pub fn header_version(&self) -> Option<crate::header_parse::VcfVersion> {
+        self.codec.header_version
+    }
+}
+
+impl<R: std::io::Read> Iterator for Bcf2StreamReader<R> {
+    type Item = Result<VariantContext, Bcf2StreamError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
+        let result = (|| {
+            self.record.clear();
+            read_up_to(&mut self.input, &mut self.record, 8)?;
+            if self.record.is_empty() {
+                return Ok(None);
+            }
+            if let (Some(sites), Some(genotypes)) = (self.record.get(0..4), self.record.get(4..8)) {
+                let size = |b: &[u8]| i32::from_le_bytes(b.try_into().unwrap()).max(0) as u64;
+                let body = size(sites) + size(genotypes);
+                read_up_to(&mut self.input, &mut self.record, body)?;
+            }
+            self.codec.record_no += 1;
+            // The record alone, so offsets and error messages match the whole-file read.
+            decode_record(&mut self.codec, &self.record, 0, self.parsing)
+                .map(|(vc, _)| Some(vc))
+                .map_err(Bcf2StreamError::from)
+        })();
+        match result {
+            Ok(Some(vc)) => Some(Ok(vc)),
+            Ok(None) => None,
+            Err(error) => {
+                self.failed = true;
+                Some(Err(error))
+            }
+        }
+    }
+}
+
 /// The header of a BCF file alone, as `VCFFileReader.getFileHeader` reads it.
 pub fn read_bcf_header(bytes: &[u8]) -> Result<VcfHeader, Bcf2Error> {
     read_header(bytes).map(|(codec, _)| codec.header)
@@ -899,34 +1054,7 @@ pub fn read_bcf_with(bytes: &[u8], parsing: GenotypeParsing) -> Result<Bcf2File,
     let mut records = Vec::new();
     while at < bytes.len() {
         codec.record_no += 1;
-        let result = (|| {
-            let mut cursor = Cursor::new(&bytes[at..]);
-            let sites_size = Bcf2Type::Int32.read(&mut cursor)?;
-            let genotypes_size = Bcf2Type::Int32.read(&mut cursor)?;
-            let block = |offset: usize, size: i32| -> Result<&[u8], Bcf2Error> {
-                if size < 0 {
-                    return Err(Bcf2Error::tribble(format!("Invalid block size {size}")));
-                }
-                let begin = (offset).min(bytes.len());
-                let end = offset + size as usize;
-                if end > bytes.len() {
-                    return Err(Bcf2Error::tribble(format!(
-                        "Failed to read next complete record: expected {size} bytes but read only \
-                         {} after 0 iterations",
-                        bytes.len() - begin
-                    )));
-                }
-                Ok(&bytes[begin..end])
-            };
-            let sites_at = (at + 8).min(bytes.len());
-            let sites = block(sites_at, sites_size)?;
-            let genotypes_at = sites_at + sites_size as usize;
-            // The sites block is decoded before the genotype block is read.
-            let (vc, n_format_fields) = codec.decode_sites(sites)?;
-            let genotypes = block(genotypes_at, genotypes_size)?;
-            let vc = codec.attach_genotypes(vc, n_format_fields, genotypes, parsing)?;
-            Ok((vc, genotypes_at + genotypes_size as usize))
-        })();
+        let result = decode_record(&mut codec, bytes, at, parsing);
         match result {
             Ok((vc, next)) => {
                 records.push(vc);
