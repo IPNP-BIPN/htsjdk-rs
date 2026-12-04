@@ -5,6 +5,11 @@ output against a pinned reference build. Work in progress.
 
 > **This is not the official htsjdk.** It is an independent reimplementation, not affiliated
 > with or endorsed by the Broad Institute or the samtools organization.
+>
+> **Experimental.** Not for production or clinical use: for that, use the official
+> [htsjdk](https://github.com/samtools/htsjdk). Matching htsjdk's output on this project's
+> conformance suites is not validation on real data. Please report problems with this port here, not
+> to the htsjdk maintainers, who did not write it and cannot support it.
 
 ## Why this exists, and why not `rust-htslib`
 
