@@ -1,18 +1,18 @@
-# Graph Report - wt-graphify-htsjdk-rs  (2026-12-03)
+# Graph Report - wt-graphify-htsjdk-rs  (2026-12-04)
 
 ## Corpus Check
-- 524 files · ~628,062 words
+- 533 files · ~639,103 words
 - Verdict: corpus is large enough that graph structure adds value.
-- Unclassified: 156 file(s) not represented in the graph (top: .gz 99, .bgzf 35, .sam 9)
-- WARNING: 156 of 684 files seen (23%) have no supported extractor and are missing from this graph entirely. It may look complete while representing only part of the codebase.
+- Unclassified: 160 file(s) not represented in the graph (top: .gz 101, .bgzf 35, .sam 9)
+- WARNING: 160 of 697 files seen (23%) have no supported extractor and are missing from this graph entirely. It may look complete while representing only part of the codebase.
 
 ## Summary
-- 8940 nodes · 20296 edges · 454 communities (329 shown, 125 thin omitted)
-- Extraction: 94% EXTRACTED · 6% INFERRED · 0% AMBIGUOUS · INFERRED: 1170 edges (avg confidence: 0.83)
+- 9117 nodes · 20656 edges · 459 communities (331 shown, 128 thin omitted)
+- Extraction: 94% EXTRACTED · 6% INFERRED · 0% AMBIGUOUS · INFERRED: 1188 edges (avg confidence: 0.83)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `51765960`
+- Built from commit: `40064d76`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -21,7 +21,7 @@
 - VariantContext
 - Genotype
 - htsjdk-cram/src/writer.rs
-- Bcf2Error
+- .decode
 - CramHuffmanDump
 - format.rs
 - BamOpsBench.java
@@ -49,7 +49,7 @@
 - bases.rs
 - htsjdk-bam/src/index.rs
 - Tag
-- tag_encoding_map.rs
+- CompressionHeader
 - CramSubstitutionMatrixDump
 - name_tokeniser.rs
 - htsjdk-bam/src/header.rs
@@ -65,7 +65,7 @@
 - sequence.rs
 - inflate.rs
 - strict_pow.rs
-- alignment_blocks
+- release
 - trees.rs
 - record.rs
 - EncodingMap
@@ -78,7 +78,7 @@
 - log.rs
 - vfp.rs
 - variant.rs
-- 0031-gkl-levels-one-and-two-are-isal-level-one.md
+- 0033. The whole of GKL cuts at SSE4.2, and nowhere else
 - TagReadError
 - rans.rs
 - index_write.rs
@@ -97,7 +97,7 @@
 - fast_math_log.rs
 - MersenneTwister
 - commons_bzip2.rs
-- Changelog
+- [0.1.0] - 2026-09-06
 - igzip.rs
 - ConstantMemoryDownsampler
 - overlap.rs
@@ -123,9 +123,9 @@
 - tests/percentile.rs
 - 0016-the-vcf-header-comparator-is-not-a-total-order.md
 - htsjdk.samtools.cram.structure.CRAMCompressionRecord
+- Path
 - index_write_conformance.rs
-- alignment_blocks
-- list
+- SamHeader
 - rans_order1_conformance.rs
 - bam_tag_read_conformance.rs
 - HuffmanError
@@ -149,20 +149,20 @@
 - TagValue
 - 0048. Genotypes are parsed on first access
 - BamOpsBench
-- bcf2_conformance.rs
+- codec.rs
 - rans_conformance.rs
 - quality_util.rs
-- decompress_all
+- HeaderLine
 - range.rs
 - huffman_conformance.rs
 - EncodeError
-- encoding_map_conformance.rs
+- SiteRecord
 - 0004. The emulated linux/amd64 container is a valid oracle; the plan's AVX assumption was wrong
 - name
-- log.rs
-- CraiEntry
+- fasta.rs
+- CraiError
 - rans_nx16.rs
-- VcfVersion
+- VcfHeader
 - build_index.rs
 - query.rs
 - bai.rs
@@ -175,10 +175,10 @@
 - restore_bases_conformance.rs
 - indexed_writer.rs
 - .main
-- HeaderLine
+- merge.rs
 - read_feature_conformance.rs
-- TabixFormat
-- data_loss_conformance.rs
+- LineType
+- Op
 - strict_exp.rs
 - poisson.rs
 - htsjdk.samtools.SAMFileHeader
@@ -202,14 +202,14 @@
 - htsjdk-rs
 - htsjdk-cram/src/file.rs
 - record-bench.rs
-- igzip_canary.rs
+- bam_empty_block_conformance.rs
 - iterator_filter.rs
 - bam_conformance.rs
 - comments_only.py
 - slice_header_conformance.rs
 - text_transformer.rs
 - strict_log.rs
-- to_string.rs
+- Big
 - CramBench
 - CramTagEncodingMapDump
 - VcfReadDump
@@ -217,15 +217,15 @@
 - strict_log1p.rs
 - against_gkl.rs
 - textual_index.rs
-- ReadGroup
+- sam_file.rs
 - termination_conformance.rs
 - FuzzDriver
-- interval_list_codec.rs
+- interval_list.rs
 - combinatorics.rs
 - oracle
 - substitution_matrix_conformance.rs
 - bit_stream_conformance.rs
-- gz_writer.rs
+- Read
 - CramEncodingFactoryDump.java
 - Flavour
 - sbi.rs
@@ -236,11 +236,11 @@
 - CramNegotiationDump
 - continued_fraction.rs
 - CramCraiDump
-- .finalize
+- slice_header.rs
 - digest
 - btreemap
 - GklProbe
-- .write_container
+- duplicate_scoring_conformance.rs
 - generate_ci.py
 - manifest.json
 - VcfRecordDump
@@ -254,37 +254,37 @@
 - record_read_conformance.rs
 - IntervalTree
 - DecodeError
-- Encoding
-- Compressor
+- to_string.rs
+- Which
 - Commenting standard
 - binomial.rs
 - IndexedFastaDump.java
 - jobs
 - with
 - QueryDump
-- vcf-stream-bench.rs
+- Trees
 - Usage
 - IntervalListCodecDump.java
 - Row
 - CramRansOrder1Dump
-- util
+- JavaFormatSweep
 - AlleleError
-- htsjdk.variant.variantcontext.VariantContext
-- Read
+- VcfIndexOnTheFlyDump
+- Write
 - CramSliceBlocksDump
-- [0.1.0] - 2026-09-06
+- tag_encoding_map_conformance.rs
 - interval_conformance.rs
 - main.rs
 - 0037. noodles reads htsjdk's CRAM, and 0036 was written too broadly
 - Integrating noodles, one pull request per format
 - core_codec_conformance.rs
-- CompressionMethod
+- GenotypesKind
 - CramRansDump
 - SamFileDump
 - CramEncodingMapDump
 - The bug fixes of htsjdk 5.0.1, 5.0.2 and 6.0.0, triaged
 - ResortProbe
-- container.rs
+- record_parse_conformance.rs
 - SamTextDump
 - fastmath_exp.rs
 - gamma_erf_normal.rs
@@ -299,7 +299,7 @@
 - VcfCanDecodeDump
 - 0026. The formatting tie rule was never licence-blocked
 - The htsjdk classes a ported call site reaches
-- BedCodecDump
+- FastaReferenceWriterDump
 - oracle.c
 - CramReadFeatureDump
 - CramSliceHeaderDump
@@ -309,16 +309,16 @@
 - GenotypeLikelihoodsDump
 - VcfAttributeTypeDump
 - BamCodecDump
-- index_write.rs
+- coordinate.rs
 - CsiIndex
-- [0.4.0] - 2026-10-22
+- tag_encoding_map.rs
 - lazy_genotypes_conformance.rs
 - VcfHeaderParseDump
 - TribbleIndexWriteDump
 - NormalDistribution
 - 0005. Java has three incompatible math libraries, and the port must track which one each call site used
 - 0007. `Math.pow` is deferred: its intrinsic depends on an approximate hardware instruction
-- interval_list.rs
+- index_on_the_fly_conformance.rs
 - 0028. GKL is igzip below level 7 and zlib above it, and none of it is licence-blocked
 - RecCodec
 - jmath
@@ -344,21 +344,21 @@
 - 0041: A patch sent upstream is not a dependency removed
 - fasta_reference_writer_conformance.rs
 - 0046. Java 17's number printing, reconstructed from its behaviour
-- bed_codec.rs
+- murmur3.rs
 - BamQueryDump
 - ToStringSweep
-- QualitySumError
+- BufReader
 - ContigOrderProbe
 - pow-portability
 - Z2
-- sys
+- .gen_bitlen
 - bench_usage.rs
 - steps
 - 0051. `log1p` and `expm1` are `StrictMath`'s, so FDLIBM is exact for `Math` too
 - 0014. `Math.exp` is withdrawn: it was a transcription of GPL2-only source
 - 0023. commons-math3 may be transcribed; the JDK may not
 - 0024. `FastMath` has two sources for its tables, and they produce different numbers
-- vcf_candecode.rs
+- file_conformance.rs
 - bam-query-bench.rs
 - HistogramDump
 - BamFileDump
@@ -385,9 +385,9 @@
 - steps
 - BGZF conformance harness
 - indexed_fasta_conformance.rs
-- SamFilesDump
+- SortingCollectionDump.java
 - zlib conformance harness
-- file_read_conformance.rs
+- Scaled
 - ConstantMemoryDownsamplingIterator conformance harness
 - DuplicateScoringStrategy conformance harness
 - htsjdk.samtools.filter conformance harness
@@ -402,73 +402,75 @@
 - oracle/run.sh
 - htsjdk-diff
 - r2
-- header_parse_conformance.rs
-- .read_record
+- .next_record
+- BamStreamError
 - bam_query_conformance.rs
-- bgzf-bench.rs
+- comparator_conformance.rs
 - metrics-bench.rs
-- FormatDump.java
+- 0027. `pow` has a bound now, and it is the same one as `exp`
 - zlib_conformance.rs
-- IntervalListError
-- vcf.rs
-- .create
+- QueryError
+- header_lines_conformance.rs
+- htsjdk-vcf/tests/noodles_cross_check.rs
 - Bases
 - VcfOpsBench
 - restore_bases_and_tags
 - Bcf2Dump
-- File
-- BamQuery<'a, S>
-- vcf_gz_on_the_fly_conformance.rs
+- fdlibm_everywhere.rs
+- 0006. `log` and `log10` are correctly rounded, so round rather than port the intrinsic
+- B
+- 0034. igzip's reference C does not produce igzip's bytes, and that changes what porting it means
 - BamCsiQueryDump
 - .main
 - SeekDump
-- lazy_writer_samples_conformance.rs
+- write_vcf
 - Term
-- seek_conformance.rs
-- TabixIndex
-- .new
-- jmath/src/lib.rs
+- 0045. A correctly rounded `log` may be computed any way that is certain
+- [0.2.0] - 2026-10-01
+- 0031. GKL's levels 1 and 2 are ISA-L level 1, and the buffer size is part of the answer
+- BamEmptyBlockDump
 - .main
 - VcfLazyWriterSamplesDump
-- name_tokeniser_conformance.rs
+- 0052: `jmath::math` is fdlibm on every target
 - 0052. htscodecs and HTSlib are sources for decoders, never for encoders
 - Head<T, F>
 - Order
-- Strand
-- 0040. The format corpus came back green
-- SamEmptyFieldDump
-- CramFileReadDump
-- MersenneTwisterDump
+- FdlibmDigest
+- SamStringencyDump
+- SbiDump
+- BlockTrees
+- install.md
 - RgChecksumDump
+- htsjdk-cram/src/reader.rs
 
 ## God Nodes (most connected - your core abstractions)
-1. `BamRecord` - 162 edges
-2. `VariantContext` - 115 edges
+1. `BamRecord` - 165 edges
+2. `VariantContext` - 122 edges
 3. `SamHeader` - 95 edges
 4. `Bcf2Error` - 89 edges
-5. `VcfHeader` - 84 edges
+5. `VcfHeader` - 87 edges
 6. `HeaderLine` - 75 edges
-7. `Tag` - 70 edges
+7. `Value` - 68 edges
 8. `Genotype` - 68 edges
-9. `Cigar` - 65 edges
-10. `TagValue` - 61 edges
+9. `Cigar` - 66 edges
+10. `Tag` - 64 edges
 
 ## Surprising Connections (you probably didn't know these)
+- `Divergences to adopt with htsjdk 6` --references--> `B`  [INFERRED]
+  docs/htsjdk-upstream.md → tools/bgzf-conformance/B.java
+- `Where htsjdk-rs already differs from 5.0.0` --references--> `B`  [INFERRED]
+  docs/htsjdk-upstream.md → tools/bgzf-conformance/B.java
 - `PR 6. BAM and SAM: extend the noodles cross-check` --references--> `B`  [INFERRED]
   docs/noodles-integration-plan.md → tools/bgzf-conformance/B.java
 - `Consequence` --references--> `Z`  [INFERRED]
   docs/decisions/0008-the-bam-record-has-four-places-a-correct-encoder-diverges.md → tools/zlib-conformance/Z.java
 - `What moved, and why` --references--> `Z`  [INFERRED]
   docs/decisions/0047-the-reference-moves-to-htsjdk-5.0.0.md → tools/zlib-conformance/Z.java
-- `Every other operation` --references--> `BamOpsBench`  [INFERRED]
-  README.md → tools/benchmark/BamOpsBench.java
-- `Every other operation` --references--> `CramBench`  [INFERRED]
-  README.md → tools/benchmark/CramBench.java
 
 ## Import Cycles
 - 1-file cycle: `crates/htsjdk-cram/src/reader.rs -> crates/htsjdk-cram/src/reader.rs`
-- 1-file cycle: `tools/benchmark/bench_usage.rs -> tools/benchmark/bench_usage.rs`
 - 1-file cycle: `crates/htsjdk-bam/src/iso8601_date.rs -> crates/htsjdk-bam/src/iso8601_date.rs`
+- 1-file cycle: `tools/benchmark/bench_usage.rs -> tools/benchmark/bench_usage.rs`
 - 2-file cycle: `crates/htsjdk-vcf/src/encoder.rs -> crates/htsjdk-vcf/src/vcf_file.rs -> crates/htsjdk-vcf/src/encoder.rs`
 - 2-file cycle: `crates/htsjdk-vcf/src/genotypes_context.rs -> crates/htsjdk-vcf/src/reader.rs -> crates/htsjdk-vcf/src/genotypes_context.rs`
 - 2-file cycle: `crates/htsjdk-vcf/src/reader.rs -> crates/htsjdk-vcf/src/record_parse.rs -> crates/htsjdk-vcf/src/reader.rs`
@@ -487,27 +489,27 @@
 - 4-file cycle: `crates/htsjdk-bgzf/src/lib.rs -> crates/htsjdk-bgzf/src/termination.rs -> crates/htsjdk-bgzf/src/write.rs -> crates/htsjdk-bgzf/src/read.rs -> crates/htsjdk-bgzf/src/lib.rs`
 - 5-file cycle: `crates/htsjdk-vcf/src/genotype_parse.rs -> crates/htsjdk-vcf/src/record_parse.rs -> crates/htsjdk-vcf/src/variant.rs -> crates/htsjdk-vcf/src/genotypes_context.rs -> crates/htsjdk-vcf/src/reader.rs -> crates/htsjdk-vcf/src/genotype_parse.rs`
 
-## Communities (454 total, 125 thin omitted)
+## Communities (459 total, 128 thin omitted)
 
 ### Community 0 - "read.rs"
-Cohesion: 0.07
-Nodes (32): BGZF_ID1, BGZF_ID2, BGZF_LEN, COMPRESSED_BUFFER_SIZE, DEFAULT_COMPRESSION_LEVEL, DEFAULT_UNCOMPRESSED_BLOCK_SIZE, EMPTY_GZIP_BLOCK, GZIP_CM_DEFLATE (+24 more)
+Cohesion: 0.06
+Nodes (42): BGZF_ID1, BGZF_ID2, BGZF_LEN, BLOCK_FOOTER_LENGTH, BLOCK_HEADER_LENGTH, COMPRESSED_BUFFER_SIZE, DEFAULT_UNCOMPRESSED_BLOCK_SIZE, EMPTY_GZIP_BLOCK (+34 more)
 
 ### Community 1 - "VariantContext"
 Cohesion: 0.04
-Nodes (68): Bcf2Encoder, float_to_int_bits(), Bcf2Error, LazyHeader, a_negative_size_is_the_overflow_nibble(), Bcf2Type, Char, Float (+60 more)
+Nodes (57): Bcf2Encoder, float_to_int_bits(), Bcf2Error, LazyHeader, a_negative_size_is_the_overflow_nibble(), Bcf2Type, Char, Float (+49 more)
 
 ### Community 2 - "Genotype"
 Cohesion: 0.06
 Nodes (34): DeferredBcfGenotypes, LazyData, a_built_context_is_never_lazy(), a_clone_carries_the_state_it_was_cloned_in(), a_collected_context_is_never_lazy(), a_deferred_context_answers_its_size_without_parsing(), &'a GenotypesContext, a_good_deferred_context_parses_once_and_then_is_decoded() (+26 more)
 
 ### Community 3 - "htsjdk-cram/src/writer.rs"
-Cohesion: 0.06
-Nodes (43): bai_entries(), BASES_PER_SLICE, block_bytes(), BuildSmallKeyHasher, calculate_md_nm(), CF_DETACHED, CF_HAS_MATE_DOWNSTREAM, CF_QS_PRESERVED_AS_ARRAY (+35 more)
+Cohesion: 0.05
+Nodes (55): EncodingDescriptor, bai_entries(), BASES_PER_SLICE, block_bytes(), build_tag_dictionary(), BuildSmallKeyHasher, calculate_md_nm(), CF_DETACHED (+47 more)
 
-### Community 4 - "Bcf2Error"
-Cohesion: 0.07
-Nodes (37): Bcf2File, Bcf2ReadFailure, Bcf2StreamError, Bcf2, Io, Bcf2StreamReader, Bcf2StreamReader<R>, BcfGenotypeSource (+29 more)
+### Community 4 - ".decode"
+Cohesion: 0.16
+Nodes (15): BcfGenotypeSource, Codec, decode_gt(), Decoder<'a>, dictionary_offset_of(), dictionary_string(), read_dictionary_offset(), type_for() (+7 more)
 
 ### Community 6 - "CramHuffmanDump"
 Cohesion: 0.06
@@ -517,21 +519,17 @@ Nodes (7): CramCoreCodecDump, Result, CramExternalCodecDump, CramGolombDump, Res
 Cohesion: 0.15
 Nodes (22): a_real_tie_goes_down_because_the_mode_is_half_down(), an_apparent_tie_is_settled_by_the_true_value(), booleans_are_y_and_n(), compare_to_exact(), DECIMAL_DIGITS_TO_PRINT, exact_decimal(), format_bool(), format_double() (+14 more)
 
-### Community 8 - "BamOpsBench.java"
-Cohesion: 0.04
-Nodes (3): CramNameTokeniserDump, SaddlePointDump, SbiDump
-
 ### Community 9 - "gamma.rs"
 Cohesion: 0.04
 Nodes (53): C_LIMIT, continued_fraction(), digamma(), digamma_terminating(), erf(), erfc(), GAMMA, half_log_2_pi() (+45 more)
 
 ### Community 10 - "Value"
 Cohesion: 0.07
-Nodes (48): a_scalar_accessor_on_a_list_is_a_cast_failure_and_not_a_parse_failure(), a_scalar_read_as_a_list_is_a_list_of_one(), as_boolean(), as_boolean_is_true_only_for_the_word(), as_double(), as_double_list(), as_double_refuses_every_spelling_of_missing(), as_int() (+40 more)
+Nodes (47): a_scalar_accessor_on_a_list_is_a_cast_failure_and_not_a_parse_failure(), a_scalar_read_as_a_list_is_a_list_of_one(), as_boolean(), as_boolean_is_true_only_for_the_word(), as_double(), as_double_list(), as_double_refuses_every_spelling_of_missing(), as_int() (+39 more)
 
 ### Community 11 - "CramRestoreBasesDump.java"
-Cohesion: 0.06
-Nodes (4): CigarClipDump, CramRecordCigarDump, CramRestoreBasesDump, CRAMReferenceSource
+Cohesion: 0.05
+Nodes (5): CigarClipDump, CramFileReadDump, CramRecordCigarDump, CramRestoreBasesDump, CRAMReferenceSource
 
 ### Community 12 - "ExternalError"
 Cohesion: 0.05
@@ -543,7 +541,7 @@ Nodes (48): a_block_comes_back_sorted_by_the_packed_short(), a_high_char_tag_is_
 
 ### Community 14 - "Allele"
 Cohesion: 0.08
-Nodes (38): Allele, ALLELE_COUNT_KEY, ALLELE_FREQUENCY_KEY, ALLELE_NUMBER_KEY, calculate_chromosome_counts(), called_chr_count(), called_chr_count_for(), ChromosomeCounts (+30 more)
+Nodes (39): Allele, ALLELE_COUNT_KEY, ALLELE_FREQUENCY_KEY, ALLELE_NUMBER_KEY, calculate_chromosome_counts(), called_chr_count(), called_chr_count_for(), ChromosomeCounts (+31 more)
 
 ### Community 15 - "record_flags.rs"
 Cohesion: 0.06
@@ -554,28 +552,28 @@ Cohesion: 0.22
 Nodes (3): Cursor, Cursor<'a>, reads_sign_extend()
 
 ### Community 17 - "htsjdk-bam/src/writer.rs"
-Cohesion: 0.17
-Nodes (17): a_read_past_the_bin_span_is_refused_by_the_index_not_a_panic(), an_empty_file_still_ends_with_the_terminator_block(), an_over_long_reference_forces_the_bin_to_zero(), BAM_MAGIC, BamWriter<W>, header(), logical_pointers_index_like_draining_ones(), long_reference_read() (+9 more)
+Cohesion: 0.18
+Nodes (16): a_read_past_the_bin_span_is_refused_by_the_index_not_a_panic(), an_empty_file_still_ends_with_the_terminator_block(), an_over_long_reference_forces_the_bin_to_zero(), BamWriter<W>, header(), logical_pointers_index_like_draining_ones(), long_reference_read(), stamp_sort_order() (+8 more)
 
 ### Community 18 - "CramError"
-Cohesion: 0.11
-Nodes (19): CramError, Cram, File, IllegalArgument, Other, Record, CramReader<'a>, header_text() (+11 more)
+Cohesion: 0.08
+Nodes (20): read_preamble(), CramError, Cram, File, IllegalArgument, Other, Record, CramReader<'a> (+12 more)
 
 ### Community 19 - "with"
 Cohesion: 0.05
 Nodes (55): if, name, runs-on, steps, concurrency, cancel-in-progress, group, name (+47 more)
 
 ### Community 20 - "reheader.rs"
-Cohesion: 0.08
-Nodes (44): a_single_input_round_trips(), an_input_with_no_records_contributes_nothing_but_its_header(), build_bam(), gather_bam_files(), gather_bam_files_to(), gather_bam_files_with(), gathering_concatenates_records_under_the_first_header(), HEADER (+36 more)
+Cohesion: 0.09
+Nodes (40): a_single_input_round_trips(), an_input_with_no_records_contributes_nothing_but_its_header(), build_bam(), gather_bam_files(), gather_bam_files_to(), gather_bam_files_with(), gathering_concatenates_records_under_the_first_header(), HEADER (+32 more)
 
 ### Community 21 - "fasta_index.rs"
-Cohesion: 0.12
-Nodes (20): a_positional_file_answers_every_query_as_a_cursor_does(), a_positional_file_seeks_as_a_file_does(), a_query_across_lines_steps_over_the_terminator(), a_query_inside_one_line_reads_once(), an_empty_query_is_legal_and_a_reversed_one_is_not(), FastaIndex, FastaIndexEntry, FastaIndexError (+12 more)
+Cohesion: 0.11
+Nodes (21): a_positional_file_answers_every_query_as_a_cursor_does(), a_positional_file_seeks_as_a_file_does(), a_query_across_lines_steps_over_the_terminator(), a_query_inside_one_line_reads_once(), an_empty_query_is_legal_and_a_reversed_one_is_not(), FastaIndex, FastaIndexEntry, FastaIndexError (+13 more)
 
 ### Community 22 - "VcfHeader"
-Cohesion: 0.13
-Nodes (23): reorder(), reorder_owned(), reorder_owned_orders_as_reorder_does(), VCF_CODEC_INFO, a_default_map_orders_by_bucket(), Fill, Put, PutAll (+15 more)
+Cohesion: 0.14
+Nodes (21): reorder_owned(), VCF_CODEC_INFO, a_default_map_orders_by_bucket(), Fill, Put, PutAll, PutSized, final_capacity() (+13 more)
 
 ### Community 23 - "genotype_type_conformance.rs"
 Cohesion: 0.08
@@ -583,59 +581,55 @@ Nodes (32): compare_sample_names(), determine_type(), Genotype, genotypes_ordere
 
 ### Community 24 - "EncodingId"
 Cohesion: 0.06
-Nodes (43): EncodingId, Beta, ByteArrayLen, ByteArrayStop, External, Gamma, Golomb, GolombRice (+35 more)
+Nodes (45): EncodingId, Beta, ByteArrayLen, ByteArrayStop, External, Gamma, Golomb, GolombRice (+37 more)
 
 ### Community 25 - "fastq.rs"
-Cohesion: 0.08
-Nodes (39): a_blank_line_is_significant_by_default(), a_header_without_the_at_sign_is_rejected(), a_paired_record_gets_its_pair_suffix(), a_truncated_record_is_too_short(), a_two_record_file_parses_into_two_records(), an_unpaired_record_encodes_without_a_pair_suffix(), as_fastq_record(), as_sam_record() (+31 more)
+Cohesion: 0.10
+Nodes (36): a_blank_line_is_significant_by_default(), a_header_without_the_at_sign_is_rejected(), a_paired_record_gets_its_pair_suffix(), a_truncated_record_is_too_short(), a_two_record_file_parses_into_two_records(), an_unpaired_record_encodes_without_a_pair_suffix(), as_fastq_record(), as_sam_record() (+28 more)
 
 ### Community 26 - "parse_meta_line"
-Cohesion: 0.14
-Nodes (20): alt_meta_and_sample_lines_are_keyed_by_id_and_render_id_first(), compound(), contig(), filter(), HeaderLineError, IllegalArgument, InvalidHeader, NullPointer (+12 more)
-
-### Community 27 - "VcfIndexOnTheFlyDump.java"
-Cohesion: 0.09
-Nodes (5): every_decision_matches_the_reference(), filter_for(), READ_UNMAPPED, record(), TribbleIndexDump
+Cohesion: 0.07
+Nodes (39): alt_meta_and_sample_lines_are_keyed_by_id_and_render_id_first(), compound(), contig(), filter(), HeaderLineError, IllegalArgument, InvalidHeader, NullPointer (+31 more)
 
 ### Community 28 - "interval.rs"
 Cohesion: 0.10
 Nodes (28): a_body_round_trips(), a_contig_outside_the_dictionary_sorts_first(), a_merged_interval_keeps_the_first_name(), a_missing_name_is_written_as_a_dot_and_read_back_as_missing(), abutting_intervals_are_merged(), break_bands_keeps_an_interval_within_one_band(), break_bands_splits_straddling_intervals_and_names_the_pieces(), break_intervals_at_band_multiples() (+20 more)
 
 ### Community 29 - "TabixReadError"
-Cohesion: 0.06
-Nodes (30): latin1(), less64(), parse_int(), read_line(), reg2bins(), TabixLines, TabixLines<'_, S>, TabixReader (+22 more)
+Cohesion: 0.08
+Nodes (27): BgzfReader, find(), latin1(), less64(), parse_int(), read_line(), reg2bins(), TabixLines (+19 more)
 
 ### Community 30 - "bases.rs"
-Cohesion: 0.20
-Nodes (18): an_even_read_packs_two_bases_per_byte(), an_odd_read_leaves_the_last_nibble_zero(), an_unknown_base_is_refused(), BadBase, base_to_nibble(), BYTE_TO_BASES, bytes_to_compressed_bases(), compressed_bases_to_bytes() (+10 more)
+Cohesion: 0.18
+Nodes (20): an_even_read_packs_two_bases_per_byte(), an_odd_read_leaves_the_last_nibble_zero(), an_unknown_base_is_refused(), BadBase, base_to_nibble(), BYTE_TO_BASES, bytes_to_compressed_bases(), compressed_bases_into() (+12 more)
 
 ### Community 31 - "htsjdk-bam/src/index.rs"
-Cohesion: 0.11
-Nodes (36): a_placed_unmapped_read_is_indexed_but_counted_as_unaligned(), a_read_at_offset_zero_is_not_an_empty_window(), a_reference_with_no_reads_generates_nothing(), adjacency_is_block_address_plus_one_not_the_next_real_block(), BaiParseError, NotABai, Truncated, BAM_INDEX_MAGIC (+28 more)
+Cohesion: 0.10
+Nodes (35): a_placed_unmapped_read_is_indexed_but_counted_as_unaligned(), a_read_at_offset_zero_is_not_an_empty_window(), a_reference_with_no_reads_generates_nothing(), adjacency_is_block_address_plus_one_not_the_next_real_block(), BaiParseError, NotABai, Truncated, BAM_INDEX_MAGIC (+27 more)
 
 ### Community 32 - "Tag"
 Cohesion: 0.10
-Nodes (19): a_block_kept_unread_is_the_block_read_eagerly(), a_kept_block_answers_only_to_its_own_hash_until_something_changes(), canonical_tag_count(), canonical_value_width(), canonicalized(), contains_and_with_str_answer_as_get_does(), find_in(), locate() (+11 more)
+Nodes (18): canonical_value_width(), canonicalized(), contains_and_with_str_answer_as_get_does(), find_in(), locate(), locate_all(), locate_in_canonical(), nul_at() (+10 more)
 
-### Community 33 - "tag_encoding_map.rs"
+### Community 33 - "CompressionHeader"
 Cohesion: 0.09
-Nodes (24): int_to_name_type_3(), int_to_name_type_4(), name_type_to_int(), one_name_at_two_types_is_two_keys_in_type_order(), overlap_message(), overlaps_data_series_content_id(), push_itf8(), TagEncodingMap (+16 more)
+Nodes (13): CompressionHeader, CompressionHeaderError, Encoding, Preservation, TagEncoding, Truncated, WrongBlockType, content_type_name() (+5 more)
 
 ### Community 34 - "CramSubstitutionMatrixDump"
-Cohesion: 0.09
-Nodes (4): CramSubstitutionMatrixDump, FastMathTablesDump, JMathDump, PercentileDump
+Cohesion: 0.11
+Nodes (3): CramSubstitutionMatrixDump, FastMathTablesDump, PercentileDump
 
 ### Community 35 - "name_tokeniser.rs"
 Cohesion: 0.06
 Nodes (49): Answer, both(), compress(), decode_name(), decode_name_reference(), distribute(), DUP_PREVIOUS_STREAM_FLAG_MASK, EncodeToken (+41 more)
 
 ### Community 36 - "htsjdk-bam/src/header.rs"
-Cohesion: 0.06
-Nodes (40): a_comment_is_not_prefixed_twice(), Attributes, attributes_are_not_sorted(), COMMENT_PREFIX, CURRENT_VERSION, every_line_ends_with_a_newline_including_the_last(), HEADER_LINE_START, overwriting_an_attribute_keeps_its_original_position() (+32 more)
+Cohesion: 0.08
+Nodes (24): a_comment_is_not_prefixed_twice(), Attributes, attributes_are_not_sorted(), COMMENT_PREFIX, CURRENT_VERSION, every_line_ends_with_a_newline_including_the_last(), HEADER_LINE_START, overwriting_an_attribute_keeps_its_original_position() (+16 more)
 
 ### Community 37 - "Encoding"
-Cohesion: 0.06
-Nodes (48): main(), outcome(), unhex(), content_id(), DataSeriesType, Byte, ByteArray, Int (+40 more)
+Cohesion: 0.05
+Nodes (63): main(), outcome(), unhex(), itf8(), byte_array_len(), content_id(), create_encoding(), DataSeriesType (+55 more)
 
 ### Community 38 - "preservation_map.rs"
 Cohesion: 0.09
@@ -650,7 +644,7 @@ Cohesion: 0.09
 Nodes (31): a_varying_timestamp_is_excused_and_reported(), byte_identical_is_not_downgraded_when_rules_exist(), canonicalization_does_not_hide_a_real_difference(), canonicalize(), compare_with_rules(), GATK_REPORT, no_rules_means_raw_comparison(), PICARD_METRICS (+23 more)
 
 ### Community 41 - "FastaWriterError"
-Cohesion: 0.12
+Cohesion: 0.13
 Nodes (20): check_description(), check_name(), DEFAULT_BASES_PER_LINE, FastaOutputs, FastaReferenceWriter, FastaWriterError, BasesPerLineNotPositive, BlankInName (+12 more)
 
 ### Community 42 - "liftover.rs"
@@ -662,48 +656,48 @@ Cohesion: 0.22
 Nodes (17): a_different_count_kind_is_a_repair(), a_wrong_description_alone_is_kept(), a_wrong_type_replaces_the_whole_line_including_the_description(), an_id_with_no_standard_is_none(), an_id_with_no_standard_is_untouched(), count_kind(), dp_differs_between_the_two_tables(), dp_is_in_both_tables_with_different_descriptions() (+9 more)
 
 ### Community 44 - "record_parse.rs"
-Cohesion: 0.12
-Nodes (32): decode_ints(), GenotypeContext, malformed(), one_allele(), parse_genotype_alleles(), parse_genotype_filters(), parse_genotypes(), PHASING_TOKENS (+24 more)
+Cohesion: 0.07
+Nodes (47): decode_ints(), GenotypeContext, malformed(), one_allele(), parse_genotype_alleles(), parse_genotype_filters(), parse_genotypes(), PHASING_TOKENS (+39 more)
 
 ### Community 45 - "Cigar"
-Cohesion: 0.07
-Nodes (33): ALL, binary_encoding_round_trips(), Cigar, CigarElement, clip_end_of_read(), lengths_ignore_the_operators_that_do_not_consume(), m(), merge_clipping_cigar_element() (+25 more)
+Cohesion: 0.08
+Nodes (27): ALL, binary_encoding_round_trips(), Cigar, CigarElement, clip_end_of_read(), lengths_ignore_the_operators_that_do_not_consume(), m(), merge_clipping_cigar_element() (+19 more)
 
 ### Community 46 - "sequence.rs"
-Cohesion: 0.11
-Nodes (28): a_byte_past_the_table_is_equal_to_nothing(), A_MASK, a_windowed_reverse_complement_touches_only_the_window(), an_ambiguity_code_does_not_match_its_members(), an_empty_slice_is_a_no_op(), BASES, BASES_ARRAY_LENGTH, bases_equal() (+20 more)
+Cohesion: 0.07
+Nodes (59): a_deletion_splits_the_read_into_two_blocks(), a_simple_match_is_one_block(), adjacent_match_operators_are_not_merged(), alignment_blocks(), AlignmentBlock, an_insertion_advances_only_the_read(), an_unmapped_cigar_has_no_blocks(), cigar() (+51 more)
 
 ### Community 47 - "inflate.rs"
-Cohesion: 0.09
-Nodes (26): Bits, build(), CODE_ORDER, copy_match(), deflate_stream(), DIST_BASE, DIST_EXTRA, DIST_ROOT (+18 more)
+Cohesion: 0.08
+Nodes (27): main(), Bits, build(), CODE_ORDER, copy_match(), deflate_stream(), DIST_BASE, DIST_EXTRA (+19 more)
 
 ### Community 48 - "strict_pow.rs"
 Cohesion: 0.06
 Nodes (39): a_subnormal_base_is_scaled_rather_than_flushed(), BP, clear_low(), CP, CP_H, CP_L, DP_H, DP_L (+31 more)
 
-### Community 49 - "alignment_blocks"
-Cohesion: 0.26
-Nodes (15): a_deletion_splits_the_read_into_two_blocks(), a_simple_match_is_one_block(), adjacent_match_operators_are_not_merged(), alignment_blocks(), AlignmentBlock, an_insertion_advances_only_the_read(), an_unmapped_cigar_has_no_blocks(), cigar() (+7 more)
+### Community 49 - "release"
+Cohesion: 0.06
+Nodes (36): name, runs-on, steps, strategy, concurrency, cancel-in-progress, group, GH_TOKEN (+28 more)
 
 ### Community 50 - "trees.rs"
-Cohesion: 0.06
-Nodes (35): bit_reverse(), BL_CODES, BL_ORDER, BlockTrees, Dynamic, Static, D_CODES, DYN_TREES (+27 more)
+Cohesion: 0.09
+Nodes (23): bit_reverse(), BL_CODES, BL_ORDER, D_CODES, DYN_TREES, END_BLOCK, EXTRA_BLBITS, EXTRA_DBITS (+15 more)
 
 ### Community 51 - "record.rs"
-Cohesion: 0.15
-Nodes (27): a_canonical_block_is_not_kept(), a_long_cigar_moves_into_the_cg_tag_behind_a_sentinel(), a_short_record_length_is_refused(), absent_qualities_become_all_ff(), an_over_long_read_name_is_refused_not_truncated(), an_unplaced_read_gets_bin_zero(), an_untouched_record_is_written_from_the_bytes_it_was_read_from(), block_size_describes_the_bytes_actually_written() (+19 more)
+Cohesion: 0.14
+Nodes (30): a_canonical_block_is_not_kept(), a_long_cigar_moves_into_the_cg_tag_behind_a_sentinel(), a_record_round_trips(), a_short_record_length_is_refused(), absent_qualities_become_all_ff(), an_over_long_read_name_is_refused_not_truncated(), an_unplaced_read_gets_bin_zero(), an_untouched_record_is_written_from_the_bytes_it_was_read_from() (+22 more)
 
 ### Community 52 - "EncodingMap"
-Cohesion: 0.08
-Nodes (22): a_null_encoding_is_not_counted_and_not_written(), an_encoding_id_byte_of_255_is_index_minus_one(), DATA_SERIES, DataSeries, DataSeriesType, Byte, ByteArray, Int (+14 more)
+Cohesion: 0.07
+Nodes (30): a_null_encoding_is_not_counted_and_not_written(), an_encoding_id_byte_of_255_is_index_minus_one(), DATA_SERIES, DataSeries, DataSeriesType, Byte, ByteArray, Int (+22 more)
 
 ### Community 53 - "bam-ops-bench.rs"
 Cohesion: 0.19
 Nodes (22): ALLOCATOR, bai_query(), Bench, block_copy(), fasta(), fastq(), genome(), indexes() (+14 more)
 
 ### Community 54 - "text_parse.rs"
-Cohesion: 0.10
-Nodes (36): a_cigar_without_a_length_is_refused(), a_line_round_trips_through_the_writer(), a_malformed_field_is_fatal_even_when_lenient(), a_mapped_read_without_a_reference_name_is_refused(), a_plain_line_parses_to_its_fields(), a_record_htsjdk_writes_but_strictly_rejects_is_readable_leniently(), absent_sequence_and_qualities_are_empty_not_stars(), an_empty_array_is_accepted() (+28 more)
+Cohesion: 0.09
+Nodes (41): SamText, a_cigar_without_a_length_is_refused(), a_line_round_trips_through_the_writer(), a_malformed_field_is_fatal_even_when_lenient(), a_mapped_read_without_a_reference_name_is_refused(), a_plain_line_parses_to_its_fields(), a_record_htsjdk_writes_but_strictly_rejects_is_readable_leniently(), absent_sequence_and_qualities_are_empty_not_stars() (+33 more)
 
 ### Community 55 - "GenotypeTypeDump"
 Cohesion: 0.15
@@ -719,23 +713,23 @@ Nodes (26): gl_field_to_pls(), gls_to_pls(), java_math_max(), java_math_min(), j
 
 ### Community 58 - "CodecError"
 Cohesion: 0.11
-Nodes (20): beta_code_length(), beta_refuses_what_does_not_fit(), beta_writes_a_fixed_width(), BetaIntegerCodec, CodecError, BetaAboveLimit, BetaNotPositive, Bits (+12 more)
+Nodes (21): BitInputStream, beta_code_length(), beta_refuses_what_does_not_fit(), beta_writes_a_fixed_width(), BetaIntegerCodec, CodecError, BetaAboveLimit, BetaNotPositive (+13 more)
 
 ### Community 59 - "log.rs"
-Cohesion: 0.25
-Nodes (16): add(), add_f64(), div(), DoubleDouble, .ZERO, mul(), mul_f64(), multiplication_beats_plain_f64() (+8 more)
+Cohesion: 0.30
+Nodes (14): add(), add_f64(), div(), DoubleDouble, .ZERO, mul(), mul_f64(), multiplication_beats_plain_f64() (+6 more)
 
 ### Community 60 - "vfp.rs"
-Cohesion: 0.18
-Nodes (15): ADDRESS_MASK, adjacency(), are_in_same_or_adjacent_blocks(), as_string(), as_string_format(), make_file_pointer(), MAX_BLOCK_ADDRESS, MAX_OFFSET (+7 more)
+Cohesion: 0.17
+Nodes (19): ADDRESS_MASK, adjacency(), are_in_same_or_adjacent_blocks(), as_string(), as_string_format(), block_address(), block_offset(), make_file_pointer() (+11 more)
 
 ### Community 61 - "variant.rs"
-Cohesion: 0.17
+Cohesion: 0.22
 Nodes (12): a_field_present_in_one_sample_is_in_the_format_for_all(), a_log10_error_of_zero_is_a_qual_of_positive_zero(), a_record_with_no_genotypes_still_gets_gt_if_the_header_has_samples(), a_sample_held_twice_is_looked_up_as_its_last_genotype(), allele(), format_vcf_double(), format_vcf_double_branches_on_the_signed_value(), genotype_in_answers_what_genotype_answers() (+4 more)
 
-### Community 62 - "0031-gkl-levels-one-and-two-are-isal-level-one.md"
-Cohesion: 0.07
-Nodes (29): 0031. GKL's levels 1 and 2 are ISA-L level 1, and the buffer size is part of the answer, The answer, The gap, The near miss worth recording, What is still open, 0033. The whole of GKL cuts at SSE4.2, and nowhere else, igzip, Intel's zlib (+21 more)
+### Community 62 - "0033. The whole of GKL cuts at SSE4.2, and nowhere else"
+Cohesion: 0.33
+Nodes (6): 0033. The whole of GKL cuts at SSE4.2, and nowhere else, igzip, Intel's zlib, Two questions, one answer, What this changes, What was not measured
 
 ### Community 63 - "TagReadError"
 Cohesion: 0.22
@@ -746,15 +740,15 @@ Cohesion: 0.10
 Nodes (35): a_length_that_disagrees_with_the_stream_is_refused(), a_run_of_two_writes_a_run_length_of_zero(), a_uniform_input_never_moves_its_states(), an_empty_input_produces_no_bytes_at_all(), Answer, both(), build_symbols_order0(), calc_frequencies_order0() (+27 more)
 
 ### Community 65 - "index_write.rs"
-Cohesion: 0.15
-Nodes (9): BuiltIndex, IntervalTree, Linear, ChosenIndex, IntervalTree, Linear, DynamicIndexCreator, RunningStat (+1 more)
+Cohesion: 0.09
+Nodes (26): a_single_block_keeps_the_width_it_was_given(), a_small_variance_is_written_in_scientific_notation(), a_sparse_contig_is_merged_until_one_block_is_left(), an_empty_file_is_refused_with_the_backwards_message(), BLACK, BuiltIndex, IntervalTree, Linear (+18 more)
 
 ### Community 66 - "VariantContext"
-Cohesion: 0.07
-Nodes (49): Compound, count_for(), decode_attributes(), decode_one(), decode_value(), FieldIndex, fully_decode(), fully_decode_indexed() (+41 more)
+Cohesion: 0.12
+Nodes (20): Compound, count_for(), decode_attributes(), decode_one(), decode_value(), FieldIndex, fully_decode(), fully_decode_indexed() (+12 more)
 
 ### Community 67 - "SmartMergeDump.java"
-Cohesion: 0.14
+Cohesion: 0.12
 Nodes (3): SmartMergeDump, Build, VcfHeaderLineDump
 
 ### Community 69 - "query_conformance.rs"
@@ -762,16 +756,16 @@ Cohesion: 0.09
 Nodes (21): FilteringIteratorState, ContinueIteration, MatchesFilter, StopIteration, IntervalComparison, After, Before, Contained (+13 more)
 
 ### Community 70 - "cram-bench.rs"
-Cohesion: 0.10
-Nodes (20): ALLOCATOR, main(), tally(), cases_dir(), every_case_reports_what_the_reference_reports(), ALLOCATOR, Bench, BLOCK (+12 more)
+Cohesion: 0.19
+Nodes (15): ALLOCATOR, Bench, BLOCK, codec(), codecs(), CONTIG_LENGTH, corpus(), cram() (+7 more)
 
 ### Community 71 - "deflate.rs"
 Cohesion: 0.08
 Nodes (29): common_prefix_is_the_byte_loop(), common_prefix_raw(), Config, CONFIGURATION_TABLE, CRC32C, crc32c_u32(), crc32c_u32_arm(), crc32c_u32_is_the_bitwise_crc() (+21 more)
 
 ### Community 72 - "ContentType"
-Cohesion: 0.06
-Nodes (39): a_block_header_is_two_bytes_then_three_itf8s(), BlockHeader, blocks_of_container(), ContentType, CompressionHeader, Core, External, FileHeader (+31 more)
+Cohesion: 0.09
+Nodes (31): a_block_header_is_two_bytes_then_three_itf8s(), BlockHeader, blocks_of_container(), ContentType, CompressionHeader, Core, External, FileHeader (+23 more)
 
 ### Community 73 - "codecs.rs"
 Cohesion: 0.07
@@ -786,36 +780,36 @@ Cohesion: 0.13
 Nodes (13): a_frequency_difference_of_two_to_the_thirty_two_compares_equal(), BASES, BASES_SIZE, CODES_PER_BASE, compare(), flat(), java_sort(), lower_case_decodes_but_does_not_encode() (+5 more)
 
 ### Community 76 - "README.md"
-Cohesion: 0.11
-Nodes (11): 0027. `pow` has a bound now, and it is the same one as `exp`, Measured, The lesson from 0025, repeated exactly, Verification, What it does not change, What this changes, What was done, What was missing (+3 more)
+Cohesion: 0.17
+Nodes (3): 0044. StrictMath.log is FDLIBM, and it is not Math.log, The answer, Why a second log
 
 ### Community 77 - "sam_file.rs"
-Cohesion: 0.13
-Nodes (23): a_file_round_trips(), a_header_only_file_has_no_records(), a_records_reference_name_comes_from_the_header(), an_at_prefixed_line_after_the_records_is_a_record(), read_sam(), sample(), the_first_record_follows_the_header_with_no_blank_line(), write_sam() (+15 more)
+Cohesion: 0.12
+Nodes (17): ValidationStringency, Lenient, Silent, Strict, converting_htsjdks_bam_produces_htsjdks_sam(), corpus(), from_hex(), htsjdks_sam_parses_back_to_the_same_records() (+9 more)
 
 ### Community 78 - "fast_math_log.rs"
 Cohesion: 0.11
 Nodes (21): F_1_2, F_1_3, HEX_40000000, LN_2_A, LN_2_B, LN_HI_PREC_COEF, LN_QUICK_COEF, log() (+13 more)
 
 ### Community 79 - "MersenneTwister"
-Cohesion: 0.10
+Cohesion: 0.11
 Nodes (16): M, MAGIC, MAGIC_FACTOR, MersenneTwister, N, next_permutation(), permute(), shuffle() (+8 more)
 
 ### Community 80 - "commons_bzip2.rs"
 Cohesion: 0.06
 Nodes (35): BASE_BLOCK_SIZE, BLOCK_SIZE_100K, CLEARMASK, compress(), corpus(), Crc, DEPTH_THRESH, down_heap() (+27 more)
 
-### Community 81 - "Changelog"
-Cohesion: 0.18
-Nodes (10): [0.2.0] - 2026-10-01, [0.3.0] - 2026-10-17, Added, Added, Changed, Changed, Changelog, Fixed (+2 more)
+### Community 81 - "[0.1.0] - 2026-09-06"
+Cohesion: 0.13
+Nodes (14): [0.1.0] - 2026-09-06, [0.3.0] - 2026-10-17, [0.4.0] - 2026-10-22, Added, Added, Added, Changed, Changed (+6 more)
 
 ### Community 82 - "igzip.rs"
 Cohesion: 0.07
-Nodes (33): agrees_with_linked_isal(), Buffers, CODE_LENGTH_ORDER, deflate_at(), deflate_for_stream_at(), deflate_into(), DIST_EXTRA_BITS, DIST_MASK (+25 more)
+Nodes (34): agrees_with_linked_isal(), at_least(), Buffers, CODE_LENGTH_ORDER, crc32c(), deflate_at(), deflate_for_stream_at(), deflate_into() (+26 more)
 
 ### Community 83 - "ConstantMemoryDownsampler"
-Cohesion: 0.11
-Nodes (13): a_proportion_of_one_keeps_everything(), a_proportion_of_zero_keeps_only_the_smallest_possible_hash(), both_ends_of_a_template_share_a_fate(), ConstantMemoryDownsampler, max_hash_value(), the_seed_changes_which_records_survive(), the_statistics_count_what_the_iterator_saw(), C1 (+5 more)
+Cohesion: 0.19
+Nodes (7): a_proportion_of_one_keeps_everything(), a_proportion_of_zero_keeps_only_the_smallest_possible_hash(), both_ends_of_a_template_share_a_fate(), ConstantMemoryDownsampler, max_hash_value(), the_seed_changes_which_records_survive(), the_statistics_count_what_the_iterator_saw()
 
 ### Community 84 - "overlap.rs"
 Cohesion: 0.17
@@ -826,8 +820,8 @@ Cohesion: 0.14
 Nodes (18): a_file_without_a_histogram_ends_with_two_blank_lines(), a_header_is_two_lines_the_class_then_the_value(), a_histogram_writes_its_key_class_and_labels(), a_missing_bin_contributes_zero(), an_empty_histogram_prints_nothing_at_all(), columns_come_out_in_the_order_given(), HISTO_HEADER, Histogram (+10 more)
 
 ### Community 86 - "histogram.rs"
-Cohesion: 0.17
-Nodes (20): a_nan_key_stops_the_trim_immediately(), a_negative_count_makes_a_percentile_an_error_not_a_wrong_number(), a_percentile_returns_a_bin_id_never_an_interpolation(), a_single_observation_is_its_own_median(), a_tied_mode_goes_to_the_lowest_key(), bins_come_out_in_key_order_whatever_the_insertion_order(), both_halves_can_land_in_one_bin(), count_is_the_total_of_the_values_not_the_number_of_bins() (+12 more)
+Cohesion: 0.14
+Nodes (22): a_nan_key_stops_the_trim_immediately(), a_negative_count_makes_a_percentile_an_error_not_a_wrong_number(), a_percentile_returns_a_bin_id_never_an_interpolation(), a_single_observation_is_its_own_median(), a_tied_mode_goes_to_the_lowest_key(), bins_come_out_in_key_order_whatever_the_insertion_order(), both_halves_can_land_in_one_bin(), count_is_the_total_of_the_values_not_the_number_of_bins() (+14 more)
 
 ### Community 87 - "beta.rs"
 Cohesion: 0.11
@@ -838,23 +832,23 @@ Cohesion: 0.12
 Nodes (25): BrentError, AbsoluteToleranceNotPositive, IntervalNotIncreasing, RelativeToleranceTooSmall, StartOutOfRange, TooManyEvaluations, equals_within_one_ulp(), format_number() (+17 more)
 
 ### Community 89 - "allele.rs"
-Cohesion: 0.13
-Nodes (12): a_single_angle_bracket_is_not_symbolic_and_is_rejected(), BREAKEND_EXTENDING_LEFT, BREAKEND_EXTENDING_RIGHT, INLINE, NO_CALL_STRING, SINGLE_BREAKEND_INDICATOR, SPAN_DEL_STRING, SYMBOLIC_ALLELE_END (+4 more)
+Cohesion: 0.11
+Nodes (19): a_no_call_has_no_bases(), a_single_angle_bracket_is_not_symbolic_and_is_rejected(), acceptable_bases(), bases_read_the_same_inline_and_shared(), BREAKEND_EXTENDING_LEFT, BREAKEND_EXTENDING_RIGHT, INLINE, NO_CALL_STRING (+11 more)
 
 ### Community 90 - "BgzfError"
-Cohesion: 0.08
-Nodes (18): BgzfError, BlockSizeDisagreement, CrcMismatch, IncorrectHeaderSize, InvalidFilePointer, InvalidGzipHeader, Io, PrematureEnd (+10 more)
+Cohesion: 0.06
+Nodes (34): a_damaged_block_answers_as_zlib_alone_did(), BgzfError, BlockSizeDisagreement, CrcMismatch, IncorrectHeaderSize, Inflate, InvalidFilePointer, InvalidGzipHeader (+26 more)
 
 ### Community 91 - "GolombError"
-Cohesion: 0.14
-Nodes (11): BitInputStream, ceiling(), GolombError, Bits, MTooSmall, MultiValueRead, NotImplemented, GolombIntegerCodec (+3 more)
+Cohesion: 0.12
+Nodes (12): ceiling(), GolombError, Bits, MTooSmall, MultiValueRead, NotImplemented, GolombIntegerCodec, GolombLongCodec (+4 more)
 
 ### Community 92 - "vcf-ops-bench.rs"
-Cohesion: 0.05
-Nodes (53): Cursor, DeferredVcfGenotypes, VcfGenotypeSource, R, a_field_level_refusal_on_that_line_reports_the_line_itself(), a_file_is_its_header_then_one_record_per_line(), a_hash_line_in_the_body_is_dropped_without_a_refusal(), a_percent_escape_is_decoded_only_from_four_three() (+45 more)
+Cohesion: 0.06
+Nodes (51): a_field_level_refusal_on_that_line_reports_the_line_itself(), a_file_is_its_header_then_one_record_per_line(), a_hash_line_in_the_body_is_dropped_without_a_refusal(), a_percent_escape_is_decoded_only_from_four_three(), BodyDecoder<'h>, equality_key(), establish_header(), EstablishedHeader (+43 more)
 
 ### Community 93 - "SortingCollectionDump.java"
-Cohesion: 0.07
+Cohesion: 0.11
 Nodes (4): VcfQueryBench, Counting, TabixQueryDump, QuerySupplier
 
 ### Community 94 - "compare.py"
@@ -866,36 +860,36 @@ Cohesion: 0.29
 Nodes (15): block_addresses_advance_and_are_representable_as_virtual_pointers(), CASES, crc_checking_is_opt_in_and_effective(), decodes_files_written_by_htsjdk(), empty_stream_yields_no_bytes(), lcg(), our_encoding_matches_the_htsjdk_fixture_byte_for_byte(), payload() (+7 more)
 
 ### Community 96 - "BamRecord"
-Cohesion: 0.07
-Nodes (46): an_unmapped_read_sorts_after_every_mapped_read(), at_the_same_position_forward_sorts_before_reverse(), compare(), file_order_compare(), fully_equal_records_tie(), NO_ALIGNMENT_REFERENCE_INDEX, READ_NEGATIVE_STRAND, rec() (+38 more)
+Cohesion: 0.08
+Nodes (39): a_missing_tag_matches_nothing(), a_read_name_file_takes_the_first_field_of_a_line(), aligned_filter_keeps_what_it_says_it_keeps(), AlignedFilter, is_unmapped(), READ_UNMAPPED, ReadNameFilter, record() (+31 more)
 
 ### Community 97 - "htsjdk-bam/src/reader.rs"
-Cohesion: 0.16
-Nodes (22): a_read_group_date_is_rewritten_in_utc(), a_truncated_header_is_refused(), a_written_file_reads_back_identically(), an_empty_file_yields_no_records(), an_unknown_header_line_is_dropped_not_fatal(), BamHeader, BamReader, BamReader<'a> (+14 more)
+Cohesion: 0.17
+Nodes (20): a_read_group_date_is_rewritten_in_utc(), a_truncated_header_is_refused(), a_written_file_reads_back_identically(), an_empty_file_yields_no_records(), an_unknown_header_line_is_dropped_not_fatal(), BamReader<'a>, both_copies_of_the_dictionary_are_available(), comments_are_kept_as_free_text() (+12 more)
 
 ### Community 98 - "BitOutputStream"
 Cohesion: 0.15
 Nodes (14): a_flush_pads_with_zeros_that_read_back_as_data(), a_multi_byte_write_leaves_the_low_bits_for_last(), a_one_bit_value_is_the_high_bit_of_the_byte(), a_value_too_wide_for_its_width_is_masked(), a_write_straddles_the_buffered_byte(), a_zero_bit_write_against_a_partial_buffer_is_an_index_out_of_a_table_of_eight(), an_empty_stream_is_empty(), BitOutputStream (+6 more)
 
 ### Community 99 - "bed.rs"
-Cohesion: 0.15
-Nodes (23): BedError, ArrayIndex, ColorRange, NullNumber, NumberFormat, BedFeature, can_decode(), COLOR_SYMBOLS (+15 more)
+Cohesion: 0.06
+Nodes (53): BedError, ArrayIndex, ColorRange, NullNumber, NumberFormat, BedFeature, can_decode(), COLOR_SYMBOLS (+45 more)
 
 ### Community 100 - "tabix.rs"
-Cohesion: 0.13
-Nodes (13): FeatureRef, GENERIC_FLAGS, MAGIC, PendingFeature, SAM_FLAGS, TabixError, EmptyChunk, FeaturesOutOfOrder (+5 more)
+Cohesion: 0.05
+Nodes (36): FeatureRef, GENERIC_FLAGS, MAGIC, PendingFeature, SAM_FLAGS, TabixError, EmptyChunk, FeaturesOutOfOrder (+28 more)
 
 ### Community 101 - "htsjdk-vcf/src/header.rs"
 Cohesion: 0.12
 Nodes (19): a_prefix_id_sorts_before_a_longer_one(), a_quote_inside_a_value_is_backslash_escaped(), a_supplied_fileformat_line_is_not_written_again(), a_value_with_a_comma_or_a_space_is_quoted_whatever_its_key(), cardinalities_render_as_their_letters(), Fixed, escape_quotes(), FIELD_SEPARATOR (+11 more)
 
 ### Community 102 - "htsjdk-vcf/tests/read_conformance.rs"
-Cohesion: 0.15
-Nodes (25): reject_vcf_v43_headers(), COLUMNS_SAMPLES, COLUMNS_SITES, corpus(), escape(), every_file_reads_as_the_reference_reads_it(), golden_rows(), header_cases() (+17 more)
+Cohesion: 0.13
+Nodes (31): reject_vcf_v43_headers(), a_header_read_elsewhere_counts_as_the_whole_read(), a_lossy_read_replaces_what_is_not_utf8(), a_skipped_line_still_counts(), COLUMNS_SAMPLES, COLUMNS_SITES, corpus(), escape() (+23 more)
 
 ### Community 103 - "fast_math_exp.rs"
-Cohesion: 0.16
-Nodes (24): exp(), EXP_FRAC_TABLE_LEN, exp_int(), EXP_INT_TABLE_LEN, EXP_INT_TABLE_MAX_INDEX, exp_with_extra(), FACT, HEX_40000000 (+16 more)
+Cohesion: 0.05
+Nodes (42): decode(), EXPECTED, EXPECTED_HEX, INPUT, INPUT_HEX, nibble(), deflate(), deflate_unchecked() (+34 more)
 
 ### Community 104 - "tests/percentile.rs"
 Cohesion: 0.13
@@ -906,16 +900,16 @@ Cohesion: 0.07
 Nodes (23): 0016. The VCF header comparator is not a total order, And the VCF rule is not consistent, Decision, Note on how this was found, Two header formats, opposite rules, Why this is not merely academic, 0018. Four ordering rules in one library, none of them written down, Decision (+15 more)
 
 ### Community 106 - "htsjdk.samtools.cram.structure.CRAMCompressionRecord"
-Cohesion: 0.15
+Cohesion: 0.16
 Nodes (3): CramRecordFlagsDump, CramRecordReadDump, CramRecordWriteDump
 
 ### Community 108 - "index_write_conformance.rs"
-Cohesion: 0.13
-Nodes (17): BalanceApproach, ForSeekTime, ForSize, base64_decode(), build(), Built, CASES, corpus() (+9 more)
+Cohesion: 0.12
+Nodes (18): LINEAR, BalanceApproach, ForSeekTime, ForSize, base64_decode(), build(), Built, CASES (+10 more)
 
-### Community 109 - "alignment_blocks"
-Cohesion: 0.25
-Nodes (14): a_cigar_with_no_indels_counts_zero(), a_deletion_steps_the_reference(), bisulfite_conversions_are_not_mismatches_on_their_own_strand(), calculate_sam_nm_tag(), cigar(), count_deleted_bases(), count_inserted_bases(), count_mismatches() (+6 more)
+### Community 109 - "SamHeader"
+Cohesion: 0.14
+Nodes (24): SamHeader, every_file_is_byte_identical_to_htsjdks(), every_header_encodes_to_htsjdks_text(), file_cases(), file_header(), golden_text(), goldens(), header_cases() (+16 more)
 
 ### Community 111 - "rans_order1_conformance.rs"
 Cohesion: 0.22
@@ -942,36 +936,36 @@ Cohesion: 0.08
 Nodes (24): GH_TOKEN, NEW, PR_URL, PREVIOUS, UPDATE_TYPE, jobs, queue, name (+16 more)
 
 ### Community 117 - "duplicate_scoring.rs"
-Cohesion: 0.09
-Nodes (32): a_tie_is_broken_by_the_canonical_name_and_keeps_its_magnitude(), a_vendor_failure_is_discounted_by_half_the_range(), both_ends_of_a_template_get_the_same_random_score(), canonical_record_name(), compare(), compute_duplicate_score(), java_string_compare(), MATE_UNMAPPED (+24 more)
+Cohesion: 0.19
+Nodes (19): a_tie_is_broken_by_the_canonical_name_and_keeps_its_magnitude(), a_vendor_failure_is_discounted_by_half_the_range(), both_ends_of_a_template_get_the_same_random_score(), canonical_record_name(), compare(), compute_duplicate_score(), java_string_compare(), MATE_UNMAPPED (+11 more)
 
 ### Community 118 - "text.rs"
-Cohesion: 0.15
-Nodes (28): a_mate_on_another_reference_is_named_in_full(), absent_bases_and_qualities_are_stars(), an_integer_outside_the_spec_range_is_refused(), arrays_keep_their_element_type_letter(), encode_tag(), every_integer_tag_type_collapses_to_i(), FIELD_SEPARATOR, floats_are_rendered_the_java_way() (+20 more)
+Cohesion: 0.14
+Nodes (29): a_mate_on_another_reference_is_named_in_full(), absent_bases_and_qualities_are_stars(), an_integer_outside_the_spec_range_is_refused(), arrays_keep_their_element_type_letter(), encode_tag(), every_integer_tag_type_collapses_to_i(), FIELD_SEPARATOR, floats_are_rendered_the_java_way() (+21 more)
 
 ### Community 119 - "BgzfWriter<W>"
-Cohesion: 0.17
-Nodes (8): a_block_is_one_write_and_gathered_blocks_are_never_forgotten(), BgzfWriter<W>, gkl_level_zero_stores_each_block_whole(), gkl_levels_one_and_two_answer_everywhere(), into_inner_without_terminator_omits_the_eof_block_but_keeps_the_data(), the_gkl_deflater_frames_gkl_bytes_and_changes_nothing_else(), the_libdeflate_deflater_round_trips_at_every_level(), writers_on_the_pool_s_own_workers_do_not_deadlock()
+Cohesion: 0.13
+Nodes (14): decompress_all(), a_block_is_one_write_and_gathered_blocks_are_never_forgotten(), BgzfWriter<W>, gkl_level_zero_stores_each_block_whole(), gkl_levels_one_and_two_answer_everywhere(), into_inner_without_terminator_omits_the_eof_block_but_keeps_the_data(), parallel_deflation_writes_the_serial_bytes_for_every_deflater_and_level(), the_gkl_deflater_frames_gkl_bytes_and_changes_nothing_else() (+6 more)
 
 ### Community 120 - "comparator.rs"
-Cohesion: 0.12
-Nodes (23): an_unknown_contig_is_refused_rather_than_ordered(), ComparatorError, DuplicateInHeaderLines, DuplicateInList, NoContigs, NoHeaderLines, SharedIndex, compatibility_needs_the_same_index_not_just_the_same_name() (+15 more)
+Cohesion: 0.15
+Nodes (16): an_unknown_contig_is_refused_rather_than_ordered(), ComparatorError, DuplicateInHeaderLines, DuplicateInList, NoContigs, NoHeaderLines, SharedIndex, compatibility_needs_the_same_index_not_just_the_same_name() (+8 more)
 
 ### Community 121 - "src/saddle_point.rs"
 Cohesion: 0.13
 Nodes (17): a_point_outside_the_support_is_minus_infinity(), deviance_part(), EXACT_STIRLING_ERROR_AT_FIFTEEN, EXACT_STIRLING_ERRORS, half_log_2_pi(), hypergeometric_domain(), hypergeometric_log_probability(), log_binomial_probability() (+9 more)
 
 ### Community 122 - "0001. Deflate backend must be zlib, never miniz_oxide"
-Cohesion: 0.08
-Nodes (21): 0001. Deflate backend must be zlib, never miniz_oxide, Confirmed in the pinned container, Context, Decision, Experiment, Follow-up 1 (done): zlib is pinned, not inherited, Follow-up 2 (done locally): corpus broadened to 70 vectors, Follow-up 3 (done): the confirmation is re-derived, not remembered (+13 more)
+Cohesion: 0.11
+Nodes (16): 0001. Deflate backend must be zlib, never miniz_oxide, Confirmed in the pinned container, Context, Decision, Experiment, Follow-up 1 (done): zlib is pinned, not inherited, Follow-up 2 (done locally): corpus broadened to 70 vectors, Follow-up 3 (done): the confirmation is re-derived, not remembered (+8 more)
 
 ### Community 123 - "5. The sequence"
 Cohesion: 0.20
 Nodes (10): 5. The sequence, PR 1. VCF: measure noodles' reader against the `vcf-read` golden, PR 2. VCF 4.3 and 4.4 output, on the extension surface, PR 3. CRAM: the file definition and the container header, PR 4. CRAM: the compression header and the encodings, PR 5. CRAM 3.1, on the extension surface, PR 6. BAM and SAM: extend the noodles cross-check, PR 7. BGZF: the one place a dependency is already the right answer (+2 more)
 
 ### Community 124 - "conformance.rs"
-Cohesion: 0.25
-Nodes (14): agreement(), agreement_against(), bits(), corpus(), corpus_is_present_and_substantial(), ported_functions_are_bit_identical_to_the_jvm(), same(), strict_exp_is_strictmath() (+6 more)
+Cohesion: 0.31
+Nodes (15): agreement(), agreement_against(), amd64_math_is_not_fdlibm(), bits(), corpus(), corpus_is_present_and_substantial(), math_is_aarch64_java_math(), math_is_strictmath_on_every_point() (+7 more)
 
 ### Community 125 - "Deflater"
 Cohesion: 0.20
@@ -982,44 +976,40 @@ Cohesion: 0.15
 Nodes (21): a_read_ending_exactly_on_a_boundary_stays_in_the_lower_bin(), a_short_read_lands_on_the_deepest_level(), an_undeterminable_end_is_treated_as_one_base(), BIN_GENOMIC_SPAN, bin_summary_string(), bin_to_level(), BinError, PositionTooHigh (+13 more)
 
 ### Community 127 - "BgzfReader"
-Cohesion: 0.12
-Nodes (20): S, BamQuery, coordinates(), Filter, Intervals, None, StartingAt, Index (+12 more)
-
-### Community 128 - "Histogram"
-Cohesion: 0.11
-Nodes (4): Histogram, Key, prefilled_bins_appear_at_zero(), the_key_order_is_javas_total_order()
+Cohesion: 0.10
+Nodes (20): S, BamQuery, BamQuery<'a, S>, BamQuery<'_, S>, coordinates(), Filter, Intervals, None (+12 more)
 
 ### Community 129 - "src/encoder.rs"
 Cohesion: 0.09
-Nodes (26): a_genotype_quality_past_ninety_nine_is_written_as_ninety_nine(), a_parsed_filter_line_is_a_declaration(), a_record_carrying_a_declared_filter_writes_back_out(), build_allele_indices(), EncodeError, AlleleNotInVariant, Genotypes, MissingFromHeader (+18 more)
+Nodes (30): a_genotype_quality_past_ninety_nine_is_written_as_ninety_nine(), a_parsed_filter_line_is_a_declaration(), a_record_carrying_a_declared_filter_writes_back_out(), EncodeError, AlleleNotInVariant, Genotypes, MissingFromHeader, UnavailableGenotype (+22 more)
 
 ### Community 130 - "sorting_collection.rs"
 Cohesion: 0.12
 Nodes (12): BamRecordCodec, Head, MAX_OPEN_RUNS, Merge, Merge<T, C, F>, Sorted, Merge, Ram (+4 more)
 
 ### Community 131 - "TagValue"
-Cohesion: 0.18
-Nodes (19): a_change_to_a_block_read_lazily_is_a_change_to_what_is_written(), compact_keeps_the_list_it_was_given_on_the_short_road_and_the_long_one(), compacting_changes_nothing_a_record_answers(), declared_binary_size_matches_the_written_block(), inserting_into_a_canonical_block_is_inserting_into_its_list(), inserting_the_same_tag_twice_replaces_it(), reads_back_as_written(), sizes_agree_with_what_is_actually_written() (+11 more)
+Cohesion: 0.17
+Nodes (20): a_block_kept_unread_is_the_block_read_eagerly(), a_change_to_a_block_read_lazily_is_a_change_to_what_is_written(), a_kept_block_answers_only_to_its_own_hash_until_something_changes(), canonical_tag_count(), compact_keeps_the_list_it_was_given_on_the_short_road_and_the_long_one(), compacting_changes_nothing_a_record_answers(), declared_binary_size_matches_the_written_block(), inserting_into_a_canonical_block_is_inserting_into_its_list() (+12 more)
 
 ### Community 132 - "0048. Genotypes are parsed on first access"
 Cohesion: 0.12
 Nodes (15): 0048. Genotypes are parsed on first access, Measured before building, Not chosen: validate at the read, build on access, The design, The fallible accessor, Three states for `GenotypesContext`, What gatk-rs would change, What happens to `Deref` (+7 more)
 
-### Community 134 - "bcf2_conformance.rs"
-Cohesion: 0.31
-Nodes (14): bcf2_matches_the_oracle(), bcf_ft_pass_is_unfiltered_and_names_keep_their_order(), bcf_skips_a_missing_value_on_write_and_on_read(), deferred_bcf_reads_refuse_what_eager_reads_refuse(), from_bcf(), golden(), golden_bcf_files(), Outcome (+6 more)
+### Community 134 - "codec.rs"
+Cohesion: 0.09
+Nodes (35): Bcf2File, Bcf2ReadFailure, Bcf2StreamError, Bcf2, Io, Bcf2StreamReader, decode_record(), Decoder (+27 more)
 
 ### Community 135 - "rans_conformance.rs"
 Cohesion: 0.25
 Nodes (16): an_order_one_request_below_four_bytes_writes_order_zero(), corpus(), every_encoding_symbol_matches_field_for_field(), every_input_compresses_to_the_bytes_the_reference_produced(), every_stream_decodes_back_to_its_input(), hex(), input(), repeat() (+8 more)
 
 ### Community 136 - "quality_util.rs"
-Cohesion: 0.14
-Nodes (15): a_no_call_costs_a_whole_error(), a_score_outside_the_table_is_not_extrapolated(), a_zero_probability_wraps_rather_than_saturating(), ERROR_PROBABILITY_BY_PHRED_SCORE, error_probability_from_phred_score(), error_probability_table(), phred_score_from_error_probability(), phred_score_from_obs_and_errors() (+7 more)
+Cohesion: 0.16
+Nodes (14): a_no_call_costs_a_whole_error(), a_score_outside_the_table_is_not_extrapolated(), a_zero_probability_wraps_rather_than_saturating(), error_probability_from_phred_score(), error_probability_table(), phred_score_from_error_probability(), phred_score_from_obs_and_errors(), sum_of_error_probabilities() (+6 more)
 
-### Community 137 - "decompress_all"
-Cohesion: 0.10
-Nodes (28): main(), BLOCK_FOOTER_LENGTH, BLOCK_HEADER_LENGTH, a_damaged_block_answers_as_zlib_alone_did(), Answer, BATCH, Inflate, block_frame() (+20 more)
+### Community 137 - "HeaderLine"
+Cohesion: 0.16
+Nodes (19): HeaderLine, Compound, Contig, Filter, Structured, Unstructured, contig(), every_merge_renders_as_the_reference_does() (+11 more)
 
 ### Community 138 - "range.rs"
 Cohesion: 0.08
@@ -1030,12 +1020,12 @@ Cohesion: 0.18
 Nodes (15): a_foreign_stream_comes_out_where_the_reference_put_it(), a_round_trip_lands_the_bytes_the_reference_landed(), Alphabet, Byte, alphabet(), Integer, code_words(), corpus() (+7 more)
 
 ### Community 140 - "EncodeError"
-Cohesion: 0.20
-Nodes (9): EncodeError, BadBase, Bin, CigarTooLongToDisplace, QualityLengthMismatch, ReadNameTooLong, Tag, make_sentinel_cigar() (+1 more)
+Cohesion: 0.22
+Nodes (8): EncodeError, BadBase, Bin, CigarTooLongToDisplace, QualityLengthMismatch, ReadNameTooLong, Tag, make_sentinel_cigar()
 
-### Community 141 - "encoding_map_conformance.rs"
-Cohesion: 0.32
-Nodes (12): an_unknown_series_is_a_cram_error_and_an_unknown_encoding_is_an_array_index(), corpus(), every_data_series_has_the_ordinal_type_and_content_id_the_reference_gives_it(), every_encoding_id_is_the_one_the_reference_numbers_it(), every_entry_carries_the_encoding_and_parameters_the_reference_recorded(), every_map_round_trips_to_the_bytes_the_reference_wrote(), hex(), rows() (+4 more)
+### Community 141 - "SiteRecord"
+Cohesion: 0.11
+Nodes (6): SiteRecord, QualText, AsIs, Pad, Value, Whole
 
 ### Community 142 - "0004. The emulated linux/amd64 container is a valid oracle; the plan's AVX assumption was wrong"
 Cohesion: 0.09
@@ -1045,49 +1035,49 @@ Nodes (19): 0004. The emulated linux/amd64 container is a valid oracle; the plan
 Cohesion: 0.18
 Nodes (19): steps, steps, RESULTS, name, runs-on, steps, steps, name (+11 more)
 
-### Community 144 - "log.rs"
-Cohesion: 0.23
-Nodes (21): fast(), fast_phase(), fast_phase_fma(), inputs(), ln_dd(), ln_fast(), ln_rounded(), log() (+13 more)
+### Community 144 - "fasta.rs"
+Cohesion: 0.16
+Nodes (17): a_leading_semicolon_comment_is_a_format_error(), a_sequence_may_be_empty(), an_empty_name_is_rejected(), bases_before_any_header_are_a_format_error(), blank_lines_are_skipped(), FastaError, ExpectedHeader, Io (+9 more)
 
-### Community 145 - "CraiEntry"
-Cohesion: 0.13
-Nodes (11): COLUMNS, CraiEntry, CraiError, MultiReference, NotANumber, WrongColumnCount, find(), leftmost() (+3 more)
+### Community 145 - "CraiError"
+Cohesion: 0.25
+Nodes (4): CraiError, MultiReference, NotANumber, WrongColumnCount
 
 ### Community 146 - "rans_nx16.rs"
 Cohesion: 0.10
 Nodes (29): stripe_sizes(), stripe_transpose(), Answer, both(), build_symbols(), CAT_FLAG_MASK, compress(), compress_order0() (+21 more)
 
-### Community 147 - "VcfVersion"
-Cohesion: 0.08
-Nodes (33): HEADER_FIELDS, HeaderFrame, INVALID_HEADER_PREFIX, java_split(), java_split_on_equals(), parse_column_line(), put(), read_header_frame() (+25 more)
+### Community 147 - "VcfHeader"
+Cohesion: 0.06
+Nodes (26): Bcf2StreamReader<R>, Cursor, DeferredVcfGenotypes, VcfGenotypeSource, R, VcfVersion, Vcf3_2, Vcf3_3 (+18 more)
 
 ### Community 148 - "build_index.rs"
-Cohesion: 0.21
-Nodes (17): a_non_bam_input_is_rejected(), a_read_on_an_over_long_reference_is_binned_by_its_position(), a_read_past_the_bin_span_is_refused_not_a_panic(), bam_with(), build_bam_index(), BuildIndexError, Bgzf, Decode (+9 more)
+Cohesion: 0.20
+Nodes (18): a_non_bam_input_is_rejected(), a_read_on_an_over_long_reference_is_binned_by_its_position(), a_read_past_the_bin_span_is_refused_not_a_panic(), bam_with(), build_bam_index(), BuildIndexError, Bgzf, Decode (+10 more)
 
 ### Community 149 - "query.rs"
-Cohesion: 0.13
-Nodes (27): CsiBin, Chunk, a_start_past_the_linear_index_answers_zero(), an_empty_region_answers_none_rather_than_an_empty_list(), an_open_ended_query_takes_every_bin_of_the_reference(), BinLookup, BinLookup<'a>, chunks_are_adjacent() (+19 more)
+Cohesion: 0.15
+Nodes (24): CsiBin, Bin, Chunk, a_start_past_the_linear_index_answers_zero(), an_empty_region_answers_none_rather_than_an_empty_list(), an_open_ended_query_takes_every_bin_of_the_reference(), BinLookup, BinLookup<'a> (+16 more)
 
 ### Community 150 - "bai.rs"
 Cohesion: 0.17
 Nodes (11): a_slice_past_the_linear_index_is_refused_not_a_panic(), BaiEntry, Chunk, compare_unsigned(), CramBaiIndexer, linear_offset(), max_bin_for_length(), MAX_BINS (+3 more)
 
 ### Community 151 - "vcf-ops-bench.rs"
-Cohesion: 0.18
-Nodes (9): ALLOCATOR, bed(), Bench, dictionary(), main(), read(), write_vcf_gz(), SequenceEntry (+1 more)
+Cohesion: 0.06
+Nodes (21): ALLOCATOR, corpus_text(), main(), read(), ALLOCATOR, bed(), Bench, dictionary() (+13 more)
 
 ### Community 152 - "order0"
 Cohesion: 0.24
 Nodes (19): conforming(), decode_rle(), decode_rle_meta(), decode_rle_reference(), decode_stripe(), fill_table(), Input, Input<'a> (+11 more)
 
 ### Community 153 - "htsjdk-tribble/src/index.rs"
-Cohesion: 0.16
-Nodes (15): a_query_past_the_last_bin_is_empty_and_an_unknown_contig_is_refused(), a_zero_sized_merge_is_empty_too(), Block, chr(), CONSOLIDATION_GAP, interval(), INTERVAL_TREE, IntervalChrIndex (+7 more)
+Cohesion: 0.15
+Nodes (20): a_query_past_the_last_bin_is_empty_and_an_unknown_contig_is_refused(), a_zero_sized_merge_is_empty_too(), Block, chr(), ChrIndex, CONSOLIDATION_GAP, Interval, interval() (+12 more)
 
 ### Community 154 - "strict_expm1.rs"
-Cohesion: 0.13
-Nodes (16): expm1(), add_to_exponent(), expm1(), from_high(), HUGE, INVLN2, LN2_HI, LN2_LO (+8 more)
+Cohesion: 0.14
+Nodes (15): add_to_exponent(), expm1(), from_high(), HUGE, INVLN2, LN2_HI, LN2_LO, O_THRESHOLD (+7 more)
 
 ### Community 156 - "query_name.rs"
 Cohesion: 0.20
@@ -1098,32 +1088,28 @@ Cohesion: 0.27
 Nodes (15): normalize_base(), restore_read_bases(), a_substitution_resolves_against_a_normalized_reference_base(), corpus(), escape(), every_case_restores_the_bases_the_reference_restored(), matrix(), parse_features() (+7 more)
 
 ### Community 158 - "indexed_writer.rs"
-Cohesion: 0.14
-Nodes (27): TribbleIndex, a_header_only_file_is_indexed_too(), dictionary(), header(), INDEX_MAGIC_NUMBER, IndexedVcf, no_dictionary_is_refused_before_anything_is_written(), record() (+19 more)
+Cohesion: 0.22
+Nodes (16): a_header_only_file_is_indexed_too(), dictionary(), header(), INDEX_MAGIC_NUMBER, IndexedVcf, no_dictionary_is_refused_before_anything_is_written(), record(), SequenceEntry (+8 more)
 
-### Community 159 - ".main"
-Cohesion: 0.14
-Nodes (6): BamEmptyBlockDump, BinaryTagCodecReadDump, Buf, Body, FastaReferenceWriterDump, Outputs
-
-### Community 160 - "HeaderLine"
-Cohesion: 0.06
-Nodes (61): Cardinality, A, G, Unbounded, HeaderLine, Compound, Contig, Filter (+53 more)
+### Community 160 - "merge.rs"
+Cohesion: 0.17
+Nodes (25): a_description_difference_is_a_warning_and_the_stored_one_wins(), a_four_three_header_prepends_its_own_version(), a_four_three_version_may_not_meet_another_one(), a_number_difference_promotes_the_stored_line_to_unbounded(), an_unpromotable_type_collision_is_refused(), compound(), enforce_version_policy(), equals_excluding_description() (+17 more)
 
 ### Community 161 - "read_feature_conformance.rs"
 Cohesion: 0.28
 Nodes (15): alignment_end(), a_match_is_stored_as_nothing_whatever_the_cigar_says(), a_mismatch_splits_on_the_alphabet_and_not_on_the_cigar(), an_insertion_is_split_and_a_soft_clip_is_not(), bases(), cigar(), corpus(), every_case_produces_the_features_the_reference_produced() (+7 more)
 
-### Community 162 - "TabixFormat"
-Cohesion: 0.19
-Nodes (13): TabixFormat, .BED, .GFF, .PSLTBL, .SAM, .VCF, build(), CASES (+5 more)
+### Community 162 - "LineType"
+Cohesion: 0.13
+Nodes (17): Cardinality, A, G, Unbounded, LineType, Character, Flag, Float (+9 more)
 
-### Community 163 - "data_loss_conformance.rs"
-Cohesion: 0.16
-Nodes (11): sam_string(), an_empty_field_is_refused_only_where_5_0_0_refuses_it(), as_the_port_renders(), golden(), escape(), every_input_is_written_and_read_as_htsjdk_5_0_0_does(), golden(), HEADER (+3 more)
+### Community 163 - "Op"
+Cohesion: 0.11
+Nodes (17): calculate_md_and_nm(), counts_are_written_as_to_string_writes_them(), md_and_nm_match_htsjdk(), parse_cigar(), push_count(), REF, escape(), every_input_is_written_and_read_as_htsjdk_5_0_0_does() (+9 more)
 
 ### Community 164 - "strict_exp.rs"
 Cohesion: 0.12
-Nodes (17): exp(), exp(), finish(), HALF, HUGE, INVLN2, LN2_HI, LN2_LO (+9 more)
+Nodes (16): exp(), finish(), HALF, HUGE, INVLN2, LN2_HI, LN2_LO, O_THRESHOLD (+8 more)
 
 ### Community 165 - "poisson.rs"
 Cohesion: 0.22
@@ -1138,16 +1124,16 @@ Cohesion: 0.21
 Nodes (8): create_header(), expand_hufftables_icf(), flatten_ll(), Heap, reverse(), rl_encode(), set_huff_codes(), static_tables()
 
 ### Community 168 - "validation.rs"
-Cohesion: 0.06
-Nodes (46): a_leading_semicolon_comment_is_a_format_error(), a_sequence_may_be_empty(), an_empty_name_is_rejected(), bases_before_any_header_are_a_format_error(), blank_lines_are_skipped(), FastaError, ExpectedHeader, Io (+38 more)
+Cohesion: 0.08
+Nodes (29): ACCEPTABLE_VERSIONS, BIN_GENOMIC_SPAN, ERROR, FIRST_OF_PAIR, is_valid_record(), MATE_REVERSE, MATE_UNMAPPED, PairEndInfo (+21 more)
 
 ### Community 169 - "super"
-Cohesion: 0.31
-Nodes (5): a_jdk_block_inflates_back_and_an_empty_one_is_zlibs_empty_final_block(), compress(), compress_with(), Compressor, decompress()
+Cohesion: 0.26
+Nodes (8): a_jdk_block_inflates_back_and_an_empty_one_is_zlibs_empty_final_block(), compress(), compress_with(), Compressor, decompress(), Deflater, Jdk, Libdeflate
 
 ### Community 170 - "cram31_round_trip.rs"
-Cohesion: 0.14
-Nodes (22): CramReader, LazyReference, NoReference, ReferenceSource, write_cram(), write_cram_indexed(), a_cram_read_on_many_threads_reads_as_on_one(), a_cram_written_a_record_at_a_time_is_the_one_written_whole() (+14 more)
+Cohesion: 0.21
+Nodes (16): write_cram(), a_cram_read_on_many_threads_reads_as_on_one(), a_cram_written_a_record_at_a_time_is_the_one_written_whole(), a_missing_reference_fails_as_htsjdk_does(), a_regenerated_md_and_nm_are_dropped_on_the_way_back_out(), a_slice_of_placed_unmapped_reads_past_1_is_refused_as_5_0_0_refuses_it(), a_streamed_cram_reads_as_the_bytes_do(), container_by_container() (+8 more)
 
 ### Community 171 - ".push"
 Cohesion: 0.20
@@ -1158,16 +1144,16 @@ Cohesion: 0.20
 Nodes (15): CASES, COLUMNS_ONE, COLUMNS_TWO, COMMON_META, corpus(), every_genotype_decodes_as_the_reference_decodes_it(), header(), header_text() (+7 more)
 
 ### Community 173 - "run_fuzz.py"
-Cohesion: 0.31
-Nodes (7): corpus(), main(), minimise(), parse(), port(), _random(), reference()
+Cohesion: 0.23
+Nodes (9): committed_goldens(), main(), corpus(), main(), minimise(), parse(), port(), _random() (+1 more)
 
 ### Community 175 - "binomial_inverse.rs"
 Cohesion: 0.22
 Nodes (8): a_zero_variance_skips_the_narrowing(), every_cumulative_probability_matches_the_golden(), every_quantile_matches_the_golden(), from_bits(), golden(), the_moments_match_the_golden(), the_range_check_refuses_only_what_the_reference_refuses(), to_bits()
 
 ### Community 176 - "comment_density.py"
-Cohesion: 0.18
-Nodes (6): load_floors(), main(), measure(), ratio(), self_test(), sources()
+Cohesion: 0.14
+Nodes (10): check(), main(), self_test(), sites(), load_floors(), main(), measure(), ratio() (+2 more)
 
 ### Community 177 - "Z"
 Cohesion: 0.22
@@ -1175,14 +1161,14 @@ Nodes (9): 0008. The BAM record has four places where a correct encoder still di
 
 ### Community 179 - "Stream<'a>"
 Cohesion: 0.18
-Nodes (4): BitBuf, crc32c(), dist_icf_code(), Stream<'a>
+Nodes (3): BitBuf, dist_icf_code(), Stream<'a>
 
 ### Community 180 - "sam_files.rs"
 Cohesion: 0.17
 Nodes (13): BAI_INDEX, BAM, CRAM, CRAM_INDEX, CSI, find_index(), first_existing(), is_regular_file() (+5 more)
 
 ### Community 181 - "bai_conformance.rs"
-Cohesion: 0.29
+Cohesion: 0.32
 Nodes (13): build(), build_with(), cases(), cigar(), every_bai_is_byte_identical_to_htsjdks(), golden_text_of(), goldens(), goldens_of() (+5 more)
 
 ### Community 182 - "BitError"
@@ -1198,16 +1184,16 @@ Cohesion: 0.17
 Nodes (12): Bit-identity contract, Commit attribution, Conformance suites, Decisions, htsjdk-rs, License, Part of a three-repository program, Reference version (+4 more)
 
 ### Community 185 - "htsjdk-cram/src/file.rs"
-Cohesion: 0.07
-Nodes (45): main(), FILE_DEFINITION_LENGTH, FileDefinition, block_length(), ContainerWalk, decompress(), DecompressedBlock, DeferredBlock (+37 more)
+Cohesion: 0.05
+Nodes (62): main(), CompressionMethod, AdaptiveArithmetic, Bzip2, Fqzcomp, Gzip, Lzma, NameTokeniser (+54 more)
 
 ### Community 186 - "record-bench.rs"
 Cohesion: 0.25
 Nodes (10): ALLOCATOR, decode_all(), files(), hex(), Lcg, main(), md5(), read_bam() (+2 more)
 
-### Community 187 - "igzip_canary.rs"
-Cohesion: 0.20
-Nodes (9): decode(), EXPECTED, EXPECTED_HEX, INPUT, INPUT_HEX, nibble(), deflate(), deflate_unchecked() (+1 more)
+### Community 187 - "bam_empty_block_conformance.rs"
+Cohesion: 0.16
+Nodes (10): ALLOCATOR, main(), tally(), deflate(), empty_blocks_end_or_break_the_records_where_5_0_0_does(), file(), from_hex(), read() (+2 more)
 
 ### Community 188 - "iterator_filter.rs"
 Cohesion: 0.14
@@ -1230,40 +1216,40 @@ Cohesion: 0.20
 Nodes (8): a_failed_escape_is_emitted_and_the_percent_is_re_examined(), decode_percent_encoded_chars(), parse_int_radix16(), TextTransformer, PassThru, PercentEncoded, the_guard_is_strictly_less_than(), the_sign_is_accepted_by_parse_int_and_that_decides_two_cases()
 
 ### Community 194 - "strict_log.rs"
-Cohesion: 0.16
-Nodes (15): log(), high_word(), LG1, LG2, LG3, LG4, LG5, LG6 (+7 more)
+Cohesion: 0.17
+Nodes (14): high_word(), LG1, LG2, LG3, LG4, LG5, LG6, LG7 (+6 more)
 
-### Community 195 - "to_string.rs"
-Cohesion: 0.09
-Nodes (24): Big, Binary, decimal_length(), digits_of(), double_digits(), double_to_string(), estimate_exp10(), exact_integer_digits() (+16 more)
+### Community 195 - "Big"
+Cohesion: 0.21
+Nodes (6): Big, estimate_exp10(), free_format(), generate(), scaled_big(), the_overflow_test_cannot_fire_below_its_threshold()
 
 ### Community 200 - "order1_ways"
 Cohesion: 0.14
 Nodes (8): fill_packed(), order0_ways(), order1_rounds(), order1_ways(), renormalize_unchecked(), Slot, u32, u64
 
 ### Community 201 - "strict_log1p.rs"
-Cohesion: 0.15
-Nodes (14): log1p(), high(), LN2_HI, LN2_LO, log1p(), LP1, LP2, LP3 (+6 more)
+Cohesion: 0.16
+Nodes (13): high(), LN2_HI, LN2_LO, log1p(), LP1, LP2, LP3, LP4 (+5 more)
 
 ### Community 202 - "against_gkl.rs"
 Cohesion: 0.32
 Nodes (9): bases(), byte_identical_to_gkl_at_levels_three_to_nine(), fixtures(), JavaRandom, levels_one_and_two_match_gkls_igzip(), recorded(), sha256(), the_fixtures_are_the_ones_the_oracle_compressed() (+1 more)
 
 ### Community 203 - "textual_index.rs"
-Cohesion: 0.30
+Cohesion: 0.33
 Nodes (12): BamIndex, PseudoBin, ReferenceContent, a_zero_linear_entry_is_skipped_rather_than_printed(), address_offset(), an_empty_reference_is_spaced_differently(), chunk_string(), hex() (+4 more)
 
-### Community 204 - "ReadGroup"
+### Community 204 - "sam_file.rs"
 Cohesion: 0.23
-Nodes (12): ReadGroup, a_known_single_read_group_hashes_to_its_md5(), a_missing_tag_sorts_before_a_present_one(), calculate_read_group_record_checksum(), compare(), rg(), SORT_TAGS, the_hash_is_independent_of_read_group_input_order() (+4 more)
+Nodes (12): a_file_round_trips(), a_header_only_file_has_no_records(), a_records_reference_name_comes_from_the_header(), an_at_prefixed_line_after_the_records_is_a_record(), read_sam(), sample(), the_first_record_follows_the_header_with_no_blank_line(), write_sam() (+4 more)
 
 ### Community 205 - "termination_conformance.rs"
 Cohesion: 0.23
 Nodes (13): FileTermination, Defective, HasHealthyLastBlock, HasTerminatorBlock, bgzf(), check_termination_matches_htsjdk(), expected(), GOLDENS (+5 more)
 
-### Community 207 - "interval_list_codec.rs"
-Cohesion: 0.24
-Nodes (12): IntervalRecord, Strand, Negative, Positive, dictionary(), escape(), every_line_decodes_as_the_reference_decodes_it(), every_path_decodes_or_does_not_as_the_reference_says() (+4 more)
+### Community 207 - "interval_list.rs"
+Cohesion: 0.10
+Nodes (32): a_blank_line_is_dropped_before_the_dictionary_is_needed(), a_trailing_tab_costs_a_field_rather_than_emptying_the_name(), an_empty_field_in_the_middle_survives_the_count_and_fails_the_strand(), an_unknown_contig_is_dropped_and_an_over_long_one_is_refused(), can_decode(), can_decode_matches_on_the_extension_and_does_not_strip_bgz(), decode(), header() (+24 more)
 
 ### Community 208 - "combinatorics.rs"
 Cohesion: 0.30
@@ -1281,9 +1267,9 @@ Nodes (10): base_blames_the_reference_base_in_its_message(), code_refuses_the_lo
 Cohesion: 0.33
 Nodes (10): corpus(), every_read_returns_the_reference_values(), every_write_lands_the_reference_bytes(), hex(), parse_hex(), replay_write(), rows(), the_failures_are_the_reference_failures() (+2 more)
 
-### Community 212 - "gz_writer.rs"
+### Community 212 - "Read"
 Cohesion: 0.18
-Nodes (9): VcfEncoder, GzWriteError, Encode, Index, Io, NotInDictionary, Indexing, VcfGzWriter (+1 more)
+Nodes (13): Case, cases(), every_gather_case_is_byte_identical(), golden_text(), unhex(), Case, cases(), every_reheader_case_is_byte_identical() (+5 more)
 
 ### Community 214 - "Flavour"
 Cohesion: 0.24
@@ -1313,24 +1299,28 @@ Nodes (7): a_file_that_is_not_an_index_is_refused_by_its_magic(), IndexError, Ba
 Cohesion: 0.19
 Nodes (15): a_nan_convergent_is_refused(), an_infinite_convergent_is_refused(), ContinuedFractionError, Diverged, NotConvergent, DEFAULT_EPSILON, Divergence, Infinite (+7 more)
 
-### Community 223 - ".finalize"
-Cohesion: 0.26
-Nodes (7): a_single_block_keeps_the_width_it_was_given(), a_sparse_contig_is_merged_until_one_block_is_left(), an_empty_file_is_refused_with_the_backwards_message(), feature(), IntervalIndexCreator, MutableInterval, the_statistics_are_pushed_from_the_running_maximum()
+### Community 222 - "CramCraiDump"
+Cohesion: 0.22
+Nodes (6): 0049. zlib's bytes and zlib's refusals, without zlib's cycles, Deflate, Inflate, and why it is not libdeflate, The decision, What it does not settle, CramCraiDump
+
+### Community 223 - "slice_header.rs"
+Cohesion: 0.18
+Nodes (13): a_header_round_trips(), an_absent_embedded_reference_takes_five_bytes(), EMBEDDED_REFERENCE_ABSENT, MD5_BYTE_SIZE, MULTIPLE_REFERENCE_ID, NO_ALIGNMENT, push_itf8(), SliceHeader (+5 more)
 
 ### Community 224 - "digest"
 Cohesion: 0.30
 Nodes (10): bgzf(), empty_input_is_just_the_terminator_block(), GOLDEN, lcg(), matches_htsjdk_block_compressed_output_stream(), md5_hex(), payload(), runs() (+2 more)
 
 ### Community 225 - "btreemap"
-Cohesion: 0.27
-Nodes (6): every_index_prints_what_the_reference_prints(), unhex(), apply(), main(), Stat, ulp_diff()
-
-### Community 227 - ".write_container"
 Cohesion: 0.24
-Nodes (5): build_tag_dictionary(), CramWriter<'a>, Stage, Stage<R>, write_cram_with()
+Nodes (5): every_index_prints_what_the_reference_prints(), unhex(), from_hex(), hex(), names_past_0x7f_encode_and_decode_as_5_0_0_does()
+
+### Community 227 - "duplicate_scoring_conformance.rs"
+Cohesion: 0.15
+Nodes (13): ScoringStrategy, Random, SumOfBaseQualities, TotalMappedReferenceLength, every_score_and_comparison_matches_the_reference(), FIRST_OF_PAIR, MATE_UNMAPPED, READ_PAIRED (+5 more)
 
 ### Community 228 - "generate_ci.py"
-Cohesion: 0.22
+Cohesion: 0.16
 Nodes (7): cache_key(), gate_job(), main(), oracle_jobs(), render(), repin(), wrap()
 
 ### Community 229 - "manifest.json"
@@ -1350,12 +1340,12 @@ Cohesion: 0.17
 Nodes (12): State, Body, CreateHdr, End, FlushIcfBuffer, FlushReadBuffer, Hdr, NewHdr (+4 more)
 
 ### Community 234 - "digest"
-Cohesion: 0.24
+Cohesion: 0.27
 Nodes (6): every_output_inflates_to_its_input(), every_path_matches_isal(), EXPECTED, inputs(), Lcg, sha256()
 
 ### Community 235 - "vcf-query-bench.rs"
-Cohesion: 0.17
-Nodes (6): Counting, Counting<R>, main(), every_feature_query_answers_as_htsjdk_5_0_0(), file(), golden()
+Cohesion: 0.25
+Nodes (3): Counting, Counting<R>, main()
 
 ### Community 236 - "record_conformance.rs"
 Cohesion: 0.27
@@ -1369,21 +1359,17 @@ Nodes (9): a_sequence_packs_the_way_the_reference_packed_it(), corpus(), golomb_
 Cohesion: 0.31
 Nodes (10): an_unmapped_record_reads_its_bases_from_the_series_the_next_record_uses(), corpus(), every_record_reads_back_the_way_the_reference_read_it(), features(), hex(), reference_context(), rows(), the_alignment_start_is_a_delta_in_both_directions() (+2 more)
 
-### Community 239 - "IntervalTree"
-Cohesion: 0.31
-Nodes (3): Interval, IntervalTree, Node
-
 ### Community 240 - "DecodeError"
-Cohesion: 0.39
-Nodes (7): a_record_round_trips(), DecodeError, InvalidRecordLength, MalformedTags, Truncated, UnknownCigarOperator, read_tags()
+Cohesion: 0.33
+Nodes (7): DecodeError, InvalidRecordLength, MalformedTags, Truncated, UnknownCigarOperator, emptied(), read_tags()
 
-### Community 241 - "Encoding"
-Cohesion: 0.11
-Nodes (27): byte_array_len(), create_encoding(), Encoding, Beta, ByteArrayLen, ByteArrayStop, ExternalByte, ExternalByteArray (+19 more)
+### Community 241 - "to_string.rs"
+Cohesion: 0.23
+Nodes (15): Binary, decimal_length(), digits_of(), double_digits(), double_to_string(), exact_integer_digits(), float_digits(), FLOAT_SUBNORMAL_EXCEPTIONS (+7 more)
 
-### Community 242 - "Compressor"
+### Community 242 - "Which"
 Cohesion: 0.25
-Nodes (7): Compressor, Fqzcomp, Gzip, NameTokeniser, Rans0, Rans1, WRITTEN
+Nodes (5): Node, Which, BitLength, Distance, Literal
 
 ### Community 243 - "Commenting standard"
 Cohesion: 0.20
@@ -1401,13 +1387,9 @@ Nodes (11): if, name, runs-on, name, runs-on, jobs, benchmark, guard (+3 more)
 Cohesion: 0.17
 Nodes (12): name, runs-on, steps, determinism, with, components, fail-on-cache-miss, if-no-files-found (+4 more)
 
-### Community 249 - "vcf-stream-bench.rs"
-Cohesion: 0.16
-Nodes (7): ALLOCATOR, corpus_text(), main(), read(), ALLOCATOR, main(), tally()
-
 ### Community 250 - "Usage"
-Cohesion: 0.14
-Nodes (8): BamQueryBench, Counting, BamStreamBench, CodecBench, Op, Usage, Op, VcfStreamBench
+Cohesion: 0.21
+Nodes (5): BamStreamBench, CodecBench, Op, Usage, VcfStreamBench
 
 ### Community 251 - "IntervalListCodecDump.java"
 Cohesion: 0.22
@@ -1417,13 +1399,13 @@ Nodes (3): Dict, IntervalListCodecDump, VcfGzOnTheFlyDump
 Cohesion: 0.22
 Nodes (6): AlleleError, NoCallAsReference, NullAllele, SpanDelAsReference, SymbolicAsReference, UnacceptableBases
 
-### Community 257 - "Read"
-Cohesion: 0.13
-Nodes (18): byte_identical_to_zlib_at_every_level(), fixtures(), Lcg, round_trips(), zlib_deflate(), deflate(), empty_blocks_end_or_break_the_records_where_5_0_0_does(), file() (+10 more)
+### Community 257 - "Write"
+Cohesion: 0.14
+Nodes (14): byte_identical_to_zlib_at_every_level(), fixtures(), Lcg, round_trips(), zlib_deflate(), ALLOCATOR, deflate(), hex() (+6 more)
 
-### Community 259 - "[0.1.0] - 2026-09-06"
-Cohesion: 0.33
-Nodes (6): [0.1.0] - 2026-09-06, Added, Changed, Fixed, Known limitations, The claim
+### Community 259 - "tag_encoding_map_conformance.rs"
+Cohesion: 0.29
+Nodes (9): corpus(), escape(), every_entry_carries_the_key_encoding_and_parameters_the_reference_recorded(), every_map_round_trips_to_the_bytes_the_reference_wrote(), every_tag_packs_into_the_integer_the_reference_packs_it_into(), hex(), rows(), the_write_order_is_the_keys_and_not_the_records() (+1 more)
 
 ### Community 260 - "interval_conformance.rs"
 Cohesion: 0.33
@@ -1445,21 +1427,21 @@ Nodes (7): 1. What this repository is, in three sentences, 2. The two surfaces, 
 Cohesion: 0.56
 Nodes (10): a_sequence_packs_with_no_alignment(), beta_writes_and_reads_what_the_reference_did(), corpus(), gamma_writes_and_reads_what_the_reference_did(), hex(), rows(), subexponential_writes_and_reads_what_the_reference_did(), the_bit_length_is_right_at_every_power_of_two() (+2 more)
 
-### Community 265 - "CompressionMethod"
-Cohesion: 0.10
-Nodes (17): CompressionMethod, AdaptiveArithmetic, Bzip2, Fqzcomp, Gzip, Lzma, NameTokeniser, Rans (+9 more)
+### Community 265 - "GenotypesKind"
+Cohesion: 0.15
+Nodes (11): Accessor, Ad, Dp, Gq, Pl, GenotypesKind, Ft, Gt (+3 more)
 
 ### Community 269 - "The bug fixes of htsjdk 5.0.1, 5.0.2 and 6.0.0, triaged"
-Cohesion: 0.22
-Nodes (7): 5.0.1 and 5.0.2, 6.0.0: indexes, tabix, FASTA, I/O, 6.0.0: VCF and BCF, Divergences to adopt with htsjdk 6, The bug fixes of htsjdk 5.0.1, 5.0.2 and 6.0.0, triaged, Where htsjdk-rs already differs from 5.0.0, B
+Cohesion: 0.29
+Nodes (6): 5.0.1 and 5.0.2, 6.0.0: indexes, tabix, FASTA, I/O, 6.0.0: VCF and BCF, Divergences to adopt with htsjdk 6, The bug fixes of htsjdk 5.0.1, 5.0.2 and 6.0.0, triaged, Where htsjdk-rs already differs from 5.0.0
 
 ### Community 270 - "ResortProbe"
 Cohesion: 0.27
 Nodes (4): ResortProbe, LinkedHashMap<String, String>, LinkedHashMap<String, String>, LinkedHashMap<String, String>
 
-### Community 271 - "container.rs"
-Cohesion: 0.10
-Nodes (22): a_file_definition_round_trips(), container_headers(), ContainerError, BadMagic, Truncated, UnsupportedVersion, ContainerHeader, EOF_ALIGNMENT_START (+14 more)
+### Community 271 - "record_parse_conformance.rs"
+Cohesion: 0.26
+Nodes (11): CASES, corpus(), every_record_decodes_as_the_reference_decodes_it(), header(), HEADER, java_double(), java_value(), render() (+3 more)
 
 ### Community 273 - "fastmath_exp.rs"
 Cohesion: 0.44
@@ -1468,6 +1450,10 @@ Nodes (8): canonical_bits(), every_exp_is_bit_identical_to_the_reference(), ever
 ### Community 274 - "gamma_erf_normal.rs"
 Cohesion: 0.29
 Nodes (7): call(), DEFAULT_EPSILON, every_answer_is_bit_identical_to_the_reference(), exception(), golden(), is_nan_sign_only(), NAN_SIGN_EXEMPT
+
+### Community 276 - "MetricsBench.java"
+Cohesion: 0.20
+Nodes (6): BAM and VCF files, BGZF, Every other operation, Throughput, BenchMetric, MetricsBench
 
 ### Community 278 - "VcfLazyGenotypesDump"
 Cohesion: 0.31
@@ -1478,15 +1464,15 @@ Cohesion: 0.33
 Nodes (6): group, index, probe, slug, suites, include
 
 ### Community 280 - "index_conformance.rs"
-Cohesion: 0.50
-Nodes (7): MAGIC_NUMBER, decode_base64(), every_linear_index_parses_to_the_references_numbers(), every_query_resolves_to_the_references_blocks(), golden(), indexes(), rows()
+Cohesion: 0.42
+Nodes (8): INTERVAL_TREE, MAGIC_NUMBER, decode_base64(), every_linear_index_parses_to_the_references_numbers(), every_query_resolves_to_the_references_blocks(), golden(), indexes(), rows()
 
 ### Community 281 - "crai_conformance.rs"
-Cohesion: 0.27
-Nodes (11): a_line_parses_to_the_reference_entry(), a_query_finds_what_the_reference_found(), an_entry_serializes_to_the_reference_line(), corpus(), entries(), entry(), rows(), show() (+3 more)
+Cohesion: 0.14
+Nodes (18): COLUMNS, CraiEntry, find(), leftmost(), MULTIPLE_REFERENCE_ID, UNMAPPED_UNPLACED_ID, write_index(), a_line_parses_to_the_reference_entry() (+10 more)
 
 ### Community 282 - "FastaReference"
-Cohesion: 0.20
+Cohesion: 0.18
 Nodes (6): Cached, every_region_is_the_whole_sequence_s(), FastaReference, .DEFAULT_BUDGET, .WINDOW, .WINDOW_BUDGET
 
 ### Community 284 - "0026. The formatting tie rule was never licence-blocked"
@@ -1497,6 +1483,10 @@ Nodes (9): 0026. The formatting tie rule was never licence-blocked, Addendum, 20
 Cohesion: 0.22
 Nodes (8): 1. Named as a type or a message, not as behaviour (15), 2. Ported here under a different name (partial, 1), 3. htsjdk classes living in a repository that consumes htsjdk (12, in 9 rows), 4. Named as htsjdk and belonging to something else (1), 5. Named by nothing, because there was no copy to name (2), How to regenerate this, The htsjdk classes a ported call site reaches, What this changes
 
+### Community 286 - "FastaReferenceWriterDump"
+Cohesion: 0.35
+Nodes (3): Body, FastaReferenceWriterDump, Outputs
+
 ### Community 292 - "iso8601_date.rs"
 Cohesion: 0.33
 Nodes (9): an_offset_date_is_rewritten_in_utc(), an_unparseable_date_stays_as_written(), civil_from_days(), days_from_civil(), missing_fields_fall_back_to_the_epoch_and_fractions_are_dropped(), normalize(), parse(), the_calendar_is_lenient() (+1 more)
@@ -1505,20 +1495,20 @@ Nodes (9): an_offset_date_is_rewritten_in_utc(), an_unparseable_date_stays_as_wr
 Cohesion: 0.42
 Nodes (3): Bits, GenotypeLikelihoodsDump, Text
 
-### Community 296 - "index_write.rs"
-Cohesion: 0.19
-Nodes (15): ChrIndex, a_small_variance_is_written_in_scientific_notation(), bad_bin_width(), BLACK, DEFAULT_BIN_WIDTH, DEFAULT_FEATURE_COUNT, java_double(), MAX_BIN_WIDTH (+7 more)
+### Community 296 - "coordinate.rs"
+Cohesion: 0.35
+Nodes (11): an_unmapped_read_sorts_after_every_mapped_read(), at_the_same_position_forward_sorts_before_reverse(), compare(), file_order_compare(), fully_equal_records_tie(), NO_ALIGNMENT_REFERENCE_INDEX, READ_NEGATIVE_STRAND, rec() (+3 more)
 
 ### Community 297 - "CsiIndex"
 Cohesion: 0.24
 Nodes (5): CsiError, Magic, Sam, Truncated, CsiIndex
 
-### Community 298 - "[0.4.0] - 2026-10-22"
-Cohesion: 0.40
-Nodes (4): [0.4.0] - 2026-10-22, Added, Changed, Fixed
+### Community 298 - "tag_encoding_map.rs"
+Cohesion: 0.33
+Nodes (10): int_to_name_type_3(), int_to_name_type_4(), name_type_to_int(), one_name_at_two_types_is_two_keys_in_type_order(), overlap_message(), overlaps_data_series_content_id(), the_collision_guard_cannot_fire_for_a_printable_tag(), the_key_is_the_tag_packed_into_twenty_four_bits() (+2 more)
 
 ### Community 299 - "lazy_genotypes_conformance.rs"
-Cohesion: 0.40
+Cohesion: 0.35
 Nodes (9): a_copied_record_keeps_the_files_own_format_order(), counting_the_genotypes_does_not_decode_them(), escape(), every_state_is_the_reference(), golden(), header_text(), line_of(), rows() (+1 more)
 
 ### Community 303 - "0005. Java has three incompatible math libraries, and the port must track which one each call site used"
@@ -1526,16 +1516,16 @@ Cohesion: 0.22
 Nodes (9): 0005. Java has three incompatible math libraries, and the port must track which one each call site used, Addendum: `log1p` and `expm1` are exact now (decision 0051), Addendum: two of the three are GPL2, and this record did not say so, Corpus, Decision, Implementation path, Measurement, What this establishes (+1 more)
 
 ### Community 304 - "0007. `Math.pow` is deferred: its intrinsic depends on an approximate hardware instruction"
-Cohesion: 0.09
-Nodes (21): 0006. `log` and `log10` are correctly rounded, so round rather than port the intrinsic, Addendum: `exp` ported, 44,996/44,996 exact, Decision, Implementation, The bug that mattered, and why it was invisible, The experiment, The question, 0007. `Math.pow` is deferred: its intrinsic depends on an approximate hardware instruction (+13 more)
+Cohesion: 0.25
+Nodes (8): 0007. `Math.pow` is deferred: its intrinsic depends on an approximate hardware instruction, Addendum 2: `pow(x, 2)` is exactly `x * x`, so the earliest dependency is harmless, Addendum: measured, and the hazard did not materialise on AMD, Decision, Finding, Note on decision 0004, Priority, Why that is a problem for this project, not just for `pow`
 
-### Community 305 - "interval_list.rs"
-Cohesion: 0.32
-Nodes (12): a_blank_line_is_dropped_before_the_dictionary_is_needed(), a_trailing_tab_costs_a_field_rather_than_emptying_the_name(), an_empty_field_in_the_middle_survives_the_count_and_fails_the_strand(), an_unknown_contig_is_dropped_and_an_over_long_one_is_refused(), can_decode(), can_decode_matches_on_the_extension_and_does_not_strip_bgz(), decode(), header() (+4 more)
+### Community 305 - "index_on_the_fly_conformance.rs"
+Cohesion: 0.42
+Nodes (11): cases(), corpus(), decode_base64(), dictionary(), header(), long_info(), row(), the_file_and_its_index_agree_with_the_reference() (+3 more)
 
 ### Community 306 - "0028. GKL is igzip below level 7 and zlib above it, and none of it is licence-blocked"
-Cohesion: 0.09
-Nodes (20): 0028. GKL is igzip below level 7 and zlib above it, and none of it is licence-blocked, Decision, The answer, The question, The second question, and how it is answered, What is in the library, What that changes, Which one runs (+12 more)
+Cohesion: 0.06
+Nodes (32): 0028. GKL is igzip below level 7 and zlib above it, and none of it is licence-blocked, Decision, The answer, The question, The second question, and how it is answered, What is in the library, What that changes, Which one runs (+24 more)
 
 ### Community 307 - "RecCodec"
 Cohesion: 0.23
@@ -1550,16 +1540,16 @@ Cohesion: 0.21
 Nodes (5): bam_records_spill_and_come_back_whole(), golden(), RecCodec, records_come_back_in_htsjdk_5_0_0_s_order(), zero_records_in_ram_is_refused()
 
 ### Community 316 - "run_suite.py"
-Cohesion: 0.33
+Cohesion: 0.36
 Nodes (6): container_command(), docker_run(), main(), run_pending(), run_probe(), run_suite()
 
 ### Community 318 - "0002. Sort ties must be stable and run-indexed; no heap pin is required"
-Cohesion: 0.10
-Nodes (17): 0002. Sort ties must be stable and run-indexed; no heap pin is required, Decision, Finding 1: the comparator is not a total order, Finding 2: the output is deterministic anyway, and heap-independent, Follow-up, Question, Why this matters beyond SortSam, 0003. The BGZF no-compression fallback is a status test, not a length test (+9 more)
+Cohesion: 0.14
+Nodes (12): 0002. Sort ties must be stable and run-indexed; no heap pin is required, Decision, Finding 1: the comparator is not a total order, Finding 2: the output is deterministic anyway, and heap-independent, Follow-up, Question, Why this matters beyond SortSam, 0003. The BGZF no-compression fallback is a status test, not a length test (+4 more)
 
 ### Community 320 - "0009-header-attribute-order-is-a-property-of-a-java-collection.md"
-Cohesion: 0.14
-Nodes (12): 0009. The SAM header's byte order is decided by a Java collection choice, Consequence, Finding, Verification, Why this is worth its own record, 0010. The BAI index is where a divergence is least likely to be noticed, 1. The linear index is back-filled, and htsjdk says so in a comment, 2. "Adjacent blocks" means the block address plus one (+4 more)
+Cohesion: 0.10
+Nodes (17): 0009. The SAM header's byte order is decided by a Java collection choice, Consequence, Finding, Verification, Why this is worth its own record, 0010. The BAI index is where a divergence is least likely to be noticed, 1. The linear index is back-filled, and htsjdk says so in a comment, 2. "Adjacent blocks" means the block address plus one (+9 more)
 
 ### Community 321 - "0011. Metrics number formatting depends on the JVM's locale, and nothing pins it"
 Cohesion: 0.29
@@ -1601,13 +1591,21 @@ Nodes (10): a_tab_in_a_description_is_written_rather_than_refused(), check(), ch
 Cohesion: 0.29
 Nodes (7): 0046. Java 17's number printing, reconstructed from its behaviour, Method, Verification, What Java 17 does, What this changes elsewhere, What was blocked, and what was not, Where it lives
 
-### Community 331 - "bed_codec.rs"
-Cohesion: 0.33
-Nodes (10): escape(), every_line_decodes_as_the_reference_decodes_it(), every_path_decodes_or_does_not_as_the_reference_says(), every_split_matches_the_reference(), golden(), java_float(), rendered(), show() (+2 more)
+### Community 331 - "murmur3.rs"
+Cohesion: 0.27
+Nodes (6): C1, C2, fmix(), mix_h1(), mix_k1(), Murmur3
+
+### Community 334 - "BufReader"
+Cohesion: 0.31
+Nodes (4): apply(), main(), Stat, ulp_diff()
 
 ### Community 336 - "pow-portability"
 Cohesion: 0.50
 Nodes (4): pow-portability, name, runs-on, steps
+
+### Community 338 - ".gen_bitlen"
+Cohesion: 0.31
+Nodes (4): Kind, BitLength, Distance, Literal
 
 ### Community 339 - "bench_usage.rs"
 Cohesion: 0.30
@@ -1633,17 +1631,21 @@ Nodes (6): 0023. commons-math3 may be transcribed; the JDK may not, Attribution,
 Cohesion: 0.33
 Nodes (6): 0024. `FastMath` has two sources for its tables, and they produce different numbers, A third sighting of decision 0012, Decision, Finding, What this does not say, Why it matters
 
-### Community 347 - "vcf_candecode.rs"
-Cohesion: 0.25
-Nodes (7): bgzf(), body(), every_file_decodes_or_does_not_as_the_reference_says(), golden(), gzip(), VCF3, VCF4
+### Community 347 - "file_conformance.rs"
+Cohesion: 0.44
+Nodes (8): allele(), cases(), corpus(), every_file_matches_htsjdks(), header(), the_writer_preserves_record_order(), unescape(), vc()
 
 ### Community 348 - "bam-query-bench.rs"
 Cohesion: 0.25
 Nodes (3): Counting, Counting<R>, main()
 
+### Community 350 - "HistogramDump"
+Cohesion: 0.14
+Nodes (4): HistogramDump, FormatDump, FormatProbe, PowSq
+
 ### Community 355 - "Java math conformance"
-Cohesion: 0.33
-Nodes (5): Format, Java math conformance, Run, Sampling, Why three columns of output
+Cohesion: 0.22
+Nodes (7): JMathDump, Format, Java math conformance, Run, Sampling, The aarch64 witness (decision 0052), Why three columns of output
 
 ### Community 359 - "build_index_conformance.rs"
 Cohesion: 0.70
@@ -1654,8 +1656,8 @@ Cohesion: 0.50
 Nodes (4): HistogramError, EmptyHistogram, NegativeCount, PercentileOutOfRange
 
 ### Community 362 - "0022. The format corpus was never checked against the oracle"
-Cohesion: 0.50
-Nodes (4): 0022. The format corpus was never checked against the oracle, What this does not settle, What was done, What was found
+Cohesion: 0.20
+Nodes (8): 0022. The format corpus was never checked against the oracle, What this does not settle, What was done, What was found, 0040. The format corpus came back green, What 0022 left open, What the runs say, What this does not settle
 
 ### Community 364 - "0021. The coordinate comparator is a total order, so byte-identity needs a stable in-memory sort"
 Cohesion: 0.40
@@ -1690,7 +1692,7 @@ Cohesion: 0.40
 Nodes (4): GKL probe, `real-x86-64.txt`, Run, Which backend a level reaches
 
 ### Community 375 - "bam_csi_query_conformance.rs"
-Cohesion: 0.29
+Cohesion: 0.33
 Nodes (8): every_csi_query_answers_as_htsjdk_5_0_0(), golden(), harness(), Op, Query, Start, Unmapped, ops()
 
 ### Community 378 - "steps"
@@ -1705,89 +1707,97 @@ Nodes (3): BGZF conformance harness, Corpus design, Run
 Cohesion: 0.44
 Nodes (9): contents(), escape(), every_query_is_the_reference(), every_refusal_is_the_reference(), golden(), index_of(), parse_label(), rows() (+1 more)
 
+### Community 381 - "SortingCollectionDump.java"
+Cohesion: 0.05
+Nodes (6): BamQueryBench, Counting, CramSharedReferenceDump, MersenneTwisterDump, SamFilesDump, ValidatorDump
+
 ### Community 383 - "zlib conformance harness"
 Cohesion: 0.50
 Nodes (3): Run, Status, zlib conformance harness
 
-### Community 384 - "file_read_conformance.rs"
-Cohesion: 0.44
-Nodes (9): read_file(), corpus(), cram(), every_block_decompresses_to_the_reference_bytes(), every_container_is_where_the_reference_found_it(), hex(), rows(), the_file_begins_where_the_reference_says_it_does() (+1 more)
+### Community 402 - ".next_record"
+Cohesion: 0.43
+Nodes (3): FastqError, FastqReader<'a>, is_blank()
 
-### Community 402 - "header_parse_conformance.rs"
-Cohesion: 0.29
-Nodes (10): corpus(), every_header_frame_reads_as_the_reference_reads_it(), every_structured_line_parses_as_the_reference_parses_it(), EXCEPTION, FRAMES, INFO_RECOMMENDED, INFO_TAGS, LINES (+2 more)
-
-### Community 403 - ".read_record"
-Cohesion: 0.27
-Nodes (4): Read, BamStreamReader<R>, read_field(), Record
+### Community 403 - "BamStreamError"
+Cohesion: 0.20
+Nodes (7): BamStreamError, Io, Read, BamStreamReader<htsjdk_bgzf::BgzfReader<S>>, BamStreamReader<R>, read_field(), Record
 
 ### Community 404 - "bam_query_conformance.rs"
 Cohesion: 0.33
 Nodes (8): every_query_answers_as_htsjdk_5_0_0(), golden(), Op, Query, Start, Unmapped, ops(), unhex()
 
-### Community 405 - "bgzf-bench.rs"
-Cohesion: 0.31
-Nodes (7): ALLOCATOR, deflate(), hex(), lcg(), main(), md5(), text()
+### Community 405 - "comparator_conformance.rs"
+Cohesion: 0.57
+Nodes (7): compare_returns_the_references_number_and_not_merely_its_sign(), compatibility_needs_the_index_and_not_only_the_name(), constructor(), contig_line(), every_constructor_accepts_or_refuses_as_the_reference_does(), golden(), variant()
 
 ### Community 406 - "metrics-bench.rs"
 Cohesion: 0.11
 Nodes (13): ALLOCATOR, Bench, BINS, histogram(), main(), ROWS, MetricBean, Value (+5 more)
 
+### Community 407 - "0027. `pow` has a bound now, and it is the same one as `exp`"
+Cohesion: 0.25
+Nodes (8): 0027. `pow` has a bound now, and it is the same one as `exp`, Measured, The lesson from 0025, repeated exactly, Verification, What it does not change, What this changes, What was done, What was missing
+
 ### Community 408 - "zlib_conformance.rs"
-Cohesion: 0.36
+Cohesion: 0.21
 Nodes (9): DEFLATE_GOLDEN, deflate_matches_jdk17_java_util_zip(), deflate_nowrap(), hex(), INPUT_GOLDEN, lcg(), md5_hex(), payload() (+1 more)
 
-### Community 409 - "IntervalListError"
-Cohesion: 0.20
-Nodes (8): IntervalListError, CoordinateBelowOne, FieldCount, InvalidStrand, NoDictionary, NumberFormat, PastContigEnd, StartPastEnd
+### Community 409 - "QueryError"
+Cohesion: 0.33
+Nodes (4): QueryError, Read, Tabix, VcfQuery<'_, S>
 
-### Community 410 - "vcf.rs"
-Cohesion: 0.36
-Nodes (9): a_short_file_is_false_rather_than_an_error(), can_decode(), can_decode_bytes(), can_decode_v3(), inflate_prefix(), is_vcf_stream(), the_magic_carries_no_minor_version(), VCF3_MAGIC_HEADER (+1 more)
+### Community 410 - "header_lines_conformance.rs"
+Cohesion: 0.52
+Nodes (6): CASES, corpus(), every_header_line_types_as_the_reference_types_it(), java_class(), row(), the_silent_rewrites_are_the_reference_rewrites()
 
-### Community 411 - ".create"
-Cohesion: 0.29
-Nodes (7): a_no_call_has_no_bases(), acceptable_bases(), bases_read_the_same_inline_and_shared(), the_reference_flag_is_part_of_identity(), would_be_no_call(), would_be_null(), would_be_star()
+### Community 411 - "htsjdk-vcf/tests/noodles_cross_check.rs"
+Cohesion: 0.52
+Nodes (5): header(), record(), records(), the_indexed_writer_produces_the_same_readable_file(), what_this_crate_writes_is_a_vcf_to_an_unrelated_reader()
 
 ### Community 412 - "Bases"
 Cohesion: 0.22
 Nodes (3): Bases, Inline, Shared
 
-### Community 413 - "VcfOpsBench"
-Cohesion: 0.29
-Nodes (5): BAM and VCF files, BGZF, Every other operation, Throughput, VcfOpsBench
-
 ### Community 417 - "restore_bases_and_tags"
 Cohesion: 0.28
 Nodes (9): a_reference_run_is_copied_as_the_walk_copies_it(), bam_read_base(), bases_equal(), copy_reference_run(), DecodeResult, element(), iupac_mask(), push_run() (+1 more)
 
-### Community 421 - "BamQuery<'a, S>"
-Cohesion: 0.43
-Nodes (3): BamQuery<'a, S>, BamQuery<'_, S>, Next
+### Community 419 - "fdlibm_everywhere.rs"
+Cohesion: 0.38
+Nodes (4): ARCH_DEPENDENT, digest(), every_target_computes_the_same_bits(), inputs()
 
-### Community 422 - "vcf_gz_on_the_fly_conformance.rs"
-Cohesion: 0.43
-Nodes (5): an_unindexed_writer_writes_the_same_file(), entry(), golden(), the_vcf_gz_and_its_tbi_are_htsjdk_5_0_0_s(), unhex()
+### Community 420 - "0006. `log` and `log10` are correctly rounded, so round rather than port the intrinsic"
+Cohesion: 0.29
+Nodes (7): 0006. `log` and `log10` are correctly rounded, so round rather than port the intrinsic, Addendum: `exp` ported, 44,996/44,996 exact, Decision, Implementation, The bug that mattered, and why it was invisible, The experiment, The question
 
-### Community 426 - "lazy_writer_samples_conformance.rs"
-Cohesion: 0.48
-Nodes (6): a_copied_record_keeps_its_columns_under_a_reordered_header(), escape(), every_writer_header_is_the_reference(), golden(), input(), run()
-
-### Community 428 - "seek_conformance.rs"
-Cohesion: 0.60
-Nodes (5): a_seek_answers_as_htsjdk_5_0_0_answers(), addresses(), answers(), golden(), java()
-
-### Community 431 - "jmath/src/lib.rs"
+### Community 422 - "0034. igzip's reference C does not produce igzip's bytes, and that changes what porting it means"
 Cohesion: 0.33
-Nodes (3): exp_tables(), log10(), pow()
+Nodes (6): 0034. igzip's reference C does not produce igzip's bytes, and that changes what porting it means, The assumption worth checking first, What is not decided here, What porting igzip therefore means, What the two builds do, Why this is worth a decision rather than a note
+
+### Community 426 - "write_vcf"
+Cohesion: 0.14
+Nodes (23): a_file_is_the_header_then_one_line_per_record(), a_header_only_file_has_no_data_lines(), header(), record(), the_file_ends_with_a_newline(), the_first_record_follows_the_header_directly(), the_version_line_is_the_writers_not_the_headers(), VERSION_LINE (+15 more)
+
+### Community 428 - "0045. A correctly rounded `log` may be computed any way that is certain"
+Cohesion: 0.33
+Nodes (6): 0045. A correctly rounded `log` may be computed any way that is certain, Evidence, The answer is in 0006's own premise, The question, What this does not license, What was built (`crates/jmath/src/log.rs`)
+
+### Community 429 - "[0.2.0] - 2026-10-01"
+Cohesion: 0.40
+Nodes (5): [0.2.0] - 2026-10-01, Added, Changed, Fixed, The claim
+
+### Community 430 - "0031. GKL's levels 1 and 2 are ISA-L level 1, and the buffer size is part of the answer"
+Cohesion: 0.40
+Nodes (5): 0031. GKL's levels 1 and 2 are ISA-L level 1, and the buffer size is part of the answer, The answer, The gap, The near miss worth recording, What is still open
 
 ### Community 432 - ".main"
-Cohesion: 0.40
+Cohesion: 0.24
 Nodes (3): VcfHeaderDump, LinkedHashMap<String, String>, LinkedHashMap<String, String>
 
-### Community 434 - "name_tokeniser_conformance.rs"
-Cohesion: 0.60
-Nodes (3): from_hex(), hex(), names_past_0x7f_encode_and_decode_as_5_0_0_does()
+### Community 434 - "0052: `jmath::math` is fdlibm on every target"
+Cohesion: 0.50
+Nodes (4): 0052: `jmath::math` is fdlibm on every target, Consequences, Context, Decision
 
 ### Community 435 - "0052. htscodecs and HTSlib are sources for decoders, never for encoders"
 Cohesion: 0.40
@@ -1797,33 +1807,33 @@ Nodes (4): 0052. htscodecs and HTSlib are sources for decoders, never for encode
 Cohesion: 0.50
 Nodes (3): Order, One, Zero
 
-### Community 438 - "Strand"
-Cohesion: 0.50
-Nodes (4): Strand, Negative, None, Positive
+### Community 441 - "BlockTrees"
+Cohesion: 0.67
+Nodes (3): BlockTrees, Dynamic, Static
 
-### Community 439 - "0040. The format corpus came back green"
-Cohesion: 0.50
-Nodes (4): 0040. The format corpus came back green, What 0022 left open, What the runs say, What this does not settle
+### Community 450 - "htsjdk-cram/src/reader.rs"
+Cohesion: 0.10
+Nodes (32): Ahead, Decoded, Refused, compute_insert_size(), CramReader, decode_container(), decode_records(), decode_walked() (+24 more)
 
 ## Knowledge Gaps
-- **418 isolated node(s):** `Jdk`, `Gkl`, `Multiplicative`, `Crc32c`, `NewHdr` (+413 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 2398 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **125 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **422 isolated node(s):** `NewHdr`, `Body`, `FlushReadBuffer`, `CreateHdr`, `Hdr` (+417 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 2455 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **128 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Every other operation` connect `VcfOpsBench` to `MetricsBench.java`, `CramBench`, `BamOpsBench`?**
-  _High betweenness centrality (0.059) - this node is a cross-community bridge._
+- **Why does `Every other operation` connect `MetricsBench.java` to `CramBench`, `BamOpsBench`, `VcfOpsBench`?**
+  _High betweenness centrality (0.066) - this node is a cross-community bridge._
 - **Are the 2 inferred relationships involving `Bcf2Error` (e.g. with `GenotypeError` and `.from()`) actually correct?**
   _`Bcf2Error` has 2 INFERRED edges - model-reasoned connections that need verification._
-- **What connects `Jdk`, `Gkl`, `Multiplicative` to the rest of the system?**
-  _418 weakly-connected nodes found - possible documentation gaps or missing edges._
+- **What connects `NewHdr`, `Body`, `FlushReadBuffer` to the rest of the system?**
+  _422 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `read.rs` be split into smaller, more focused modules?**
-  _Cohesion score 0.07397959183673469 - nodes in this community are weakly interconnected._
-- **Why does `Throughput` connect `VcfOpsBench` to `htsjdk-rs`?**
-  _High betweenness centrality (0.059) - this node is a cross-community bridge._
+  _Cohesion score 0.06060606060606061 - nodes in this community are weakly interconnected._
+- **Why does `Throughput` connect `MetricsBench.java` to `htsjdk-rs`?**
+  _High betweenness centrality (0.066) - this node is a cross-community bridge._
 - **Should `VariantContext` be split into smaller, more focused modules?**
-  _Cohesion score 0.03647177645606554 - nodes in this community are weakly interconnected._
-- **Why does `BamOpsBench` connect `BamOpsBench` to `BamOpsBench.java`, `Usage`, `VcfOpsBench`, `htsjdk.samtools.SAMFileHeader`?**
-  _High betweenness centrality (0.052) - this node is a cross-community bridge._
+  _Cohesion score 0.041457797046470665 - nodes in this community are weakly interconnected._
+- **Why does `htsjdk-rs` connect `htsjdk-rs` to `README.md`, `MetricsBench.java`?**
+  _High betweenness centrality (0.066) - this node is a cross-community bridge._
