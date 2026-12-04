@@ -25,6 +25,8 @@ use std::collections::HashSet;
 
 use crate::allele::Allele;
 use crate::header::{HeaderLine, VcfHeader};
+use crate::reader::SiteRecord;
+use crate::record_parse::{IdSet, QualText};
 use crate::variant::{Genotype, Value, VariantContext};
 
 /// Missing-from-header handling, mirroring `allowMissingFieldsInHeader`.
@@ -60,9 +62,9 @@ pub enum EncodeError {
 /// ([`VcfEncoder::with_ids`]); it is that header's only.
 #[derive(Debug, Clone)]
 pub struct HeaderIds {
-    info_ids: HashSet<String>,
-    format_ids: HashSet<String>,
-    filter_ids: HashSet<String>,
+    info_ids: IdSet,
+    format_ids: IdSet,
+    filter_ids: IdSet,
     /// For [`VariantContext::genotype_in`].
     samples_unique: bool,
 }
@@ -70,7 +72,7 @@ pub struct HeaderIds {
 impl HeaderIds {
     pub fn new(header: &VcfHeader) -> Self {
         let (mut info_ids, mut format_ids, mut filter_ids) =
-            (HashSet::new(), HashSet::new(), HashSet::new());
+            (IdSet::default(), IdSet::default(), IdSet::default());
         // The same shapes [`VcfHeader::has_info_line`], `has_format_line` and `has_filter_line`
         // accept, both FILTER shapes included.
         for line in &header.lines {
@@ -110,6 +112,9 @@ pub struct VcfEncoder<'a> {
     /// `outputTrailingFormatFields`. htsjdk defaults it to false, i.e. trailing missing fields
     /// *are* trimmed.
     output_trailing_format_fields: bool,
+    /// The [`InfoTypes`](crate::record_parse::InfoTypes) build last checked against the INFO ids,
+    /// shifted left one, with the low bit set when the ids hold every one of its keys.
+    covered: std::sync::atomic::AtomicU64,
 }
 
 impl<'a> VcfEncoder<'a> {
@@ -131,6 +136,7 @@ impl<'a> VcfEncoder<'a> {
             ids,
             missing_fields: MissingFields::default(),
             output_trailing_format_fields: false,
+            covered: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -144,12 +150,25 @@ impl<'a> VcfEncoder<'a> {
         self
     }
 
+    /// Whether the header's INFO ids hold every id of `types`, remembered for the last `types`.
+    fn covers(&self, types: &crate::record_parse::InfoTypes) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let seen = self.covered.load(Relaxed);
+        if seen >> 1 == types.id() {
+            return seen & 1 == 1;
+        }
+        let covered = types.ids().all(|id| self.ids.info_ids.contains(id));
+        self.covered
+            .store(types.id() << 1 | u64::from(covered), Relaxed);
+        covered
+    }
+
     fn check_header(
         &self,
         present: bool,
         key: &str,
         field: &'static str,
-        vc: &VariantContext,
+        (contig, start): (&str, i64),
     ) -> Result<(), EncodeError> {
         if present || self.missing_fields == MissingFields::Allow {
             Ok(())
@@ -157,8 +176,8 @@ impl<'a> VcfEncoder<'a> {
             Err(EncodeError::MissingFromHeader {
                 key: key.to_string(),
                 field,
-                contig: vc.contig.clone(),
-                start: vc.start,
+                contig: contig.to_string(),
+                start,
             })
         }
     }
@@ -181,16 +200,32 @@ impl<'a> VcfEncoder<'a> {
     /// the bytes land: straight into the caller's buffer, so a file of N records allocates once
     /// rather than N times.
     pub fn encode_into(&self, vc: &VariantContext, out: &mut String) -> Result<(), EncodeError> {
-        use std::fmt::Write as _;
+        self.encode_with_info(vc, None, out)
+    }
 
+    /// [`Self::encode_into`] for a [`SiteRecord`]: what encoding [`SiteRecord::into_variant`] gives,
+    /// without decoding the INFO text to get there. Untouched, that text is copied; with
+    /// attributes put since the read, they are merged into it by key.
+    pub fn encode_site_into(&self, site: &SiteRecord, out: &mut String) -> Result<(), EncodeError> {
+        match site.decoded() {
+            Some(vc) => self.encode_with_info(vc, site.kept_info(), out),
+            None => self.encode_raw_site(site, out),
+        }
+    }
+
+    fn encode_with_info(
+        &self,
+        vc: &VariantContext,
+        raw_info: Option<&str>,
+        out: &mut String,
+    ) -> Result<(), EncodeError> {
         out.push_str(&vc.contig);
         out.push('\t');
-        // `write!` rather than `push_str(&to_string())`: the same digits, without the String.
-        let _ = write!(out, "{}", vc.start);
+        push_int(out, vc.start);
         out.push('\t');
         out.push_str(&vc.id);
         out.push('\t');
-        out.push_str(&vc.reference().display_string());
+        out.push_str(&vc.reference().display_str());
         out.push('\t');
 
         // ALT
@@ -199,7 +234,7 @@ impl<'a> VcfEncoder<'a> {
                 if index > 0 {
                     out.push(',');
                 }
-                out.push_str(&allele.display_string());
+                out.push_str(&allele.display_str());
             }
         } else {
             out.push('.');
@@ -214,22 +249,10 @@ impl<'a> VcfEncoder<'a> {
         }
         out.push('\t');
 
-        self.append_filter_string(vc, out)?;
+        let site = (vc.contig.as_str(), vc.start);
+        self.write_filters(vc.filters.as_deref(), site, out)?;
         out.push('\t');
-
-        // INFO. The TreeMap is the ordering: keys come out in ASCII order, the last value put for
-        // a key winning and a dropped one (`false`) not put at all. A stable sort of the borrowed
-        // entries is that map, without building it or copying a value.
-        for (key, _) in &vc.attributes {
-            self.check_header(self.ids.info_ids.contains(key.as_str()), key, "INFO", vc)?;
-        }
-        let mut info: Vec<(&str, &Value)> = vc
-            .attributes
-            .iter()
-            .map(|(key, value)| (key.as_str(), value))
-            .collect();
-        info.sort_by(|a, b| a.0.cmp(b.0));
-        write_info_string(&info, out);
+        self.write_info(&vc.attributes, raw_info, false, site, out)?;
 
         // FORMAT and the sample columns.
         //
@@ -255,7 +278,7 @@ impl<'a> VcfEncoder<'a> {
                     self.ids.format_ids.contains(key.as_str()),
                     key,
                     "FORMAT",
-                    vc,
+                    (&vc.contig, vc.start),
                 )?;
             }
             out.push('\t');
@@ -271,39 +294,144 @@ impl<'a> VcfEncoder<'a> {
         Ok(())
     }
 
+    /// [`Self::encode_site_into`] for a record never decoded: its columns as read, but FILTER and
+    /// INFO where something was set or put. The read proved the text is what encoding the decoded
+    /// record would write, so the header checks are all that is left of the encoder.
+    fn encode_raw_site(&self, record: &SiteRecord, out: &mut String) -> Result<(), EncodeError> {
+        let (line, cols) = (record.line(), record.cols());
+        let site = (record.contig(), record.start());
+        // CHROM through ALT, then QUAL as `formatQualValue` writes it.
+        let qual_from = cols[4] as usize + 1;
+        let qual = &line[qual_from..cols[5] as usize];
+        out.push_str(&line[..qual_from]);
+        match record.qual_text() {
+            QualText::AsIs => out.push_str(qual),
+            QualText::Pad => {
+                out.push_str(qual);
+                out.push('0');
+            }
+            QualText::Whole => out.push_str(qual.split_once('.').map_or(qual, |(whole, _)| whole)),
+            QualText::Value => {
+                let log10_p_error =
+                    crate::record_parse::parse_qual(qual).expect("the read proved QUAL parses");
+                if log10_p_error != crate::variant::NO_LOG10_PERROR {
+                    // `getPhredScaledQual()`, as the decoded record would answer it.
+                    format_qual_value_into((log10_p_error * -10.0) + 0.0, out);
+                } else {
+                    out.push('.');
+                }
+            }
+        }
+        out.push('\t');
+        match record.set_filters_value() {
+            Some(filters) => self.write_filters(filters.as_deref(), site, out)?,
+            None => {
+                let filter = &line[cols[5] as usize + 1..cols[6] as usize];
+                if filter != "." && filter != "PASS" {
+                    for f in filter.split(';') {
+                        self.check_header(self.ids.filter_ids.contains(f), f, "FILTER", site)?;
+                    }
+                }
+                out.push_str(filter);
+            }
+        }
+        out.push('\t');
+        let info = &line[cols[6] as usize + 1..cols[7] as usize];
+        // The read found every key in its header's INFO types: when this header declares them all
+        // too, no key of the text can be missing from it.
+        let checked = record.declared_by().is_some_and(|types| self.covers(types));
+        let raw_info = record.info_kept().then_some(info);
+        self.write_info(record.puts(), raw_info, checked, site, out)?;
+        // The genotype block, tab included, copied as `unparsed()` is.
+        out.push_str(&line[cols[7] as usize..]);
+        Ok(())
+    }
+
     /// `getFilterString`.
     ///
     /// The three states are distinct in the output: filtered prints the sorted filters, applied
     /// and passed prints `PASS`, never applied prints `.`.
-    fn append_filter_string(
+    fn write_filters(
         &self,
-        vc: &VariantContext,
+        filters: Option<&[String]>,
+        site: (&str, i64),
         out: &mut String,
     ) -> Result<(), EncodeError> {
-        if vc.is_filtered() {
-            // Sorted by reference: the strings stay where they are and only the pointers move.
-            let mut filters: Vec<&str> = vc
-                .filters
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .map(String::as_str)
-                .collect();
-            for f in &filters {
-                self.check_header(self.ids.filter_ids.contains(*f), f, "FILTER", vc)?;
-            }
-            filters.sort_unstable();
-            for (index, f) in filters.iter().enumerate() {
-                if index > 0 {
-                    out.push(';');
+        match filters {
+            Some(listed) if !listed.is_empty() => {
+                // Sorted by reference: the strings stay where they are and only the pointers move.
+                let mut filters: Vec<&str> = listed.iter().map(String::as_str).collect();
+                for f in &filters {
+                    self.check_header(self.ids.filter_ids.contains(*f), f, "FILTER", site)?;
                 }
-                out.push_str(f);
+                filters.sort_unstable();
+                for (index, f) in filters.iter().enumerate() {
+                    if index > 0 {
+                        out.push(';');
+                    }
+                    out.push_str(f);
+                }
             }
-        } else if vc.filters_were_applied() {
-            out.push_str("PASS");
-        } else {
-            out.push('.');
+            Some(_) => out.push_str("PASS"),
+            None => out.push('.'),
         }
+        Ok(())
+    }
+
+    /// INFO: the attributes, merged by key into `raw_info` when the read kept it as text.
+    ///
+    /// The TreeMap is the ordering: keys come out in ASCII order, the last value put for a key
+    /// winning and a dropped one (`false`) not put at all. A stable sort of the borrowed entries
+    /// is that map, without building it or copying a value.
+    fn write_info(
+        &self,
+        attributes: &[(String, Value)],
+        raw_info: Option<&str>,
+        raw_checked: bool,
+        site: (&str, i64),
+        out: &mut String,
+    ) -> Result<(), EncodeError> {
+        let raw_fields = raw_info.map(crate::record_parse::info_fields);
+        if self.missing_fields != MissingFields::Allow && !raw_checked {
+            for (_, key, _) in raw_fields.clone().into_iter().flatten() {
+                self.check_header(self.ids.info_ids.contains(key), key, "INFO", site)?;
+            }
+        }
+        for (key, _) in attributes {
+            self.check_header(self.ids.info_ids.contains(key.as_str()), key, "INFO", site)?;
+        }
+        match raw_fields {
+            // The text is canonical: sorted, one field per key, each as it would format.
+            Some(_) if attributes.is_empty() => out.push_str(raw_info.unwrap_or_default()),
+            raw_fields => {
+                let mut info: Vec<(&str, &Value)> = attributes
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), value))
+                    .collect();
+                info.sort_by(|a, b| a.0.cmp(b.0));
+                let mut first = true;
+                let mut rest = &info[..];
+                // A text field goes out unless an attribute names its key, which replaces it.
+                for (field, key, _) in raw_fields.into_iter().flatten() {
+                    let before = rest.iter().take_while(|(k, _)| *k < key).count();
+                    write_info_runs(&rest[..before], &mut first, out);
+                    rest = &rest[before..];
+                    if rest.first().is_some_and(|(k, _)| *k == key) {
+                        continue;
+                    }
+                    if !first {
+                        out.push(';');
+                    }
+                    first = false;
+                    out.push_str(field);
+                }
+                write_info_runs(rest, &mut first, out);
+                if first {
+                    out.push('.');
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -348,58 +476,51 @@ impl<'a> VcfEncoder<'a> {
                 }
             };
 
-            let mut attrs: Vec<String> = Vec::with_capacity(keys.len());
+            // GT is written first wherever it sits in the keys, as `writeGtField` runs before the
+            // other fields are joined; the rest go straight into `out`, and the trailing missing
+            // ones `attrs` would have popped are cut off at the end.
+            if has_gt {
+                if !g.is_available() {
+                    return Err(EncodeError::UnavailableGenotype(sample.clone()));
+                }
+                write_gt_field(&allele_index, g, out)?;
+            }
+            let mut written = 0;
+            let mut keep = out.len();
             for field in keys {
                 if field == "GT" {
-                    if !g.is_available() {
-                        return Err(EncodeError::UnavailableGenotype(sample.clone()));
-                    }
-                    // GT is written straight to the output and never enters `attrs`, which is
-                    // why the separator logic below has to know whether GT was in the keys.
-                    write_gt_field(&allele_index, g, out)?;
                     continue;
                 }
-                let value = if field == "FT" {
-                    if g.is_filtered() {
-                        g.filters.clone().unwrap_or_default()
-                    } else {
-                        "PASS".to_string()
-                    }
-                } else if let Some(ints) = int_field(g, field) {
-                    match ints {
-                        None => ".".to_string(),
-                        Some(v) => v
-                            .iter()
-                            .map(|i| i.to_string())
-                            .collect::<Vec<_>>()
-                            .join(","),
-                    }
-                } else {
-                    match g.get(field) {
-                        Some(v) => match v.format() {
-                            Some(s) => s,
-                            None => continue,
-                        },
-                        // An absent extended attribute becomes the *string* ".", which then
-                        // goes through formatVCFField unchanged.
-                        None => ".".to_string(),
-                    }
-                };
-                attrs.push(value);
-            }
-
-            if !self.output_trailing_format_fields {
-                while attrs.last().is_some_and(|a| is_missing_value(a)) {
-                    attrs.pop();
-                }
-            }
-
-            for (i, a) in attrs.iter().enumerate() {
-                if i > 0 || has_gt {
+                let separator = out.len();
+                if written > 0 || has_gt {
                     out.push(':');
                 }
-                out.push_str(a);
+                let at = out.len();
+                if field == "FT" {
+                    out.push_str(if g.is_filtered() {
+                        g.filters.as_deref().unwrap_or_default()
+                    } else {
+                        "PASS"
+                    });
+                } else if !write_int_field(g, field, out) {
+                    match g.get(field) {
+                        Some(v) => {
+                            if !v.format_into(out) {
+                                out.truncate(separator);
+                                continue;
+                            }
+                        }
+                        // An absent extended attribute becomes the *string* ".", which then
+                        // goes through formatVCFField unchanged.
+                        None => out.push('.'),
+                    }
+                }
+                written += 1;
+                if self.output_trailing_format_fields || !is_missing_value(&out[at..]) {
+                    keep = out.len();
+                }
             }
+            out.truncate(keep);
         }
         Ok(())
     }
@@ -408,20 +529,38 @@ impl<'a> VcfEncoder<'a> {
 /// `VCFConstants.MAX_GENOTYPE_QUAL`.
 const MAX_GENOTYPE_QUAL: i32 = 99;
 
-/// The four fields `IntGenotypeFieldAccessors` handles, which bypass `formatVCFField` entirely.
-///
-/// The outer `Option` says whether this is one of those fields at all; the inner one says
-/// whether the sample has a value, since an accessor returning null prints `.`.
-fn int_field(g: &Genotype, field: &str) -> Option<Option<Vec<i32>>> {
-    match field {
-        // `GQAccessor`: `Math.min(g.getGQ(), VCFConstants.MAX_GENOTYPE_QUAL)`. The genotype keeps
-        // its real GQ, which annotations such as `GQ_MEAN` read; only the written text is capped.
-        "GQ" => Some(g.gq.map(|v| vec![v.min(MAX_GENOTYPE_QUAL)])),
-        "DP" => Some(g.dp.map(|v| vec![v])),
-        "AD" => Some(g.ad.clone()),
-        "PL" => Some(g.pl.clone()),
-        _ => None,
+/// The four fields `IntGenotypeFieldAccessors` handles, which bypass `formatVCFField` entirely,
+/// written to `out`: false, with nothing written, for any other field. A sample without a value
+/// prints `.`, since an accessor returning null does.
+fn write_int_field(g: &Genotype, field: &str, out: &mut String) -> bool {
+    // `GQAccessor`: `Math.min(g.getGQ(), VCFConstants.MAX_GENOTYPE_QUAL)`. The genotype keeps
+    // its real GQ, which annotations such as `GQ_MEAN` read; only the written text is capped.
+    let one;
+    let ints: Option<&[i32]> = match field {
+        "GQ" => {
+            one = g.gq.map(|v| [v.min(MAX_GENOTYPE_QUAL)]);
+            one.as_ref().map(|v| &v[..])
+        }
+        "DP" => {
+            one = g.dp.map(|v| [v]);
+            one.as_ref().map(|v| &v[..])
+        }
+        "AD" => g.ad.as_deref(),
+        "PL" => g.pl.as_deref(),
+        _ => return false,
+    };
+    match ints {
+        None => out.push('.'),
+        Some(v) => {
+            for (i, n) in v.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                push_int(out, i64::from(*n));
+            }
+        }
     }
+    true
 }
 
 /// `buildAlleleStrings`: allele to its index in the record, with the no-call mapped to `.`.
@@ -473,6 +612,48 @@ pub fn format_qual_value(qual: f64) -> String {
 
 /// [`format_qual_value`], appended to `out`.
 pub fn format_qual_value_into(qual: f64, out: &mut String) {
+    // `%.2f` rounds Java's digit string half-up at the first dropped digit. Those digits read back
+    // to `qual`, so they are within an ulp of it; away from a tie, that rounding is the rounding
+    // of `qual * 100` itself. Below 1e7 an ulp times 100 is under 2e-7, well inside the margin.
+    let hundredths = qual * 100.0;
+    if qual > 0.0 && qual < 1e7 && (hundredths.fract() - 0.5).abs() > 1e-4 {
+        let x = hundredths.round() as u64;
+        push_int(out, (x / 100) as i64);
+        if !x.is_multiple_of(100) {
+            out.push('.');
+            out.push((b'0' + (x % 100 / 10) as u8) as char);
+            out.push((b'0' + (x % 10) as u8) as char);
+        }
+        return;
+    }
+    format_qual_value_exact_into(qual, out);
+}
+
+/// `Long.toString`, appended: the digits `write!` gives, without its formatting machinery, which
+/// cost as much as the rest of a sites-only record's site columns.
+fn push_int(out: &mut String, n: i64) {
+    let mut digits = [0u8; 20];
+    let mut at = digits.len();
+    let mut rest = n.unsigned_abs();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    if n < 0 {
+        out.push('-');
+    }
+    // Pushed as chars: they are ASCII, which a `from_utf8` of the slice would check again.
+    for &digit in &digits[at..] {
+        out.push(digit as char);
+    }
+}
+
+/// [`format_qual_value_into`] through `%.2f` on Java's digits, for every value.
+fn format_qual_value_exact_into(qual: f64, out: &mut String) {
     let at = out.len();
     crate::jformat::format_fixed_into(qual, 2, out);
     if out[at..].ends_with(".00") {
@@ -480,10 +661,10 @@ pub fn format_qual_value_into(qual: f64, out: &mut String) {
     }
 }
 
-/// `writeInfoString` over the entries sorted by key: of each run of one key, the last that is not
-/// dropped; `.` when nothing is left.
-fn write_info_string(info: &[(&str, &Value)], out: &mut String) {
-    let mut first = true;
+/// `writeInfoString` over entries sorted by key, after `first` says whether any were written
+/// before: of each run of one key, the last that is not dropped. The caller writes `.` when
+/// nothing was.
+fn write_info_runs(info: &[(&str, &Value)], first: &mut bool, out: &mut String) {
     let mut start = 0;
     while start < info.len() {
         let key = info[start].0;
@@ -493,10 +674,10 @@ fn write_info_string(info: &[(&str, &Value)], out: &mut String) {
             .rev()
             .find(|(_, value)| !matches!(value, Value::Bool(false)))
         {
-            if !first {
+            if !*first {
                 out.push(';');
             }
-            first = false;
+            *first = false;
             out.push_str(key);
             let at = out.len();
             out.push('=');
@@ -507,9 +688,6 @@ fn write_info_string(info: &[(&str, &Value)], out: &mut String) {
             }
         }
         start = end;
-    }
-    if first {
-        out.push('.');
     }
 }
 
@@ -581,6 +759,54 @@ mod tests {
         );
         assert_eq!(format_qual_value(29.5), "29.50");
         assert_eq!(format_qual_value(1234.5678), "1234.57");
+    }
+
+    /// The shortcut agrees with `%.2f` on Java's digits: on every two-decimal QUAL as the codec
+    /// reads it (`/ -10` then `* -10`), and on values spread over the range and near ties.
+    #[test]
+    fn ints_print_as_long_to_string() {
+        for n in [
+            0,
+            1,
+            -1,
+            9,
+            10,
+            -10,
+            1234567,
+            i64::MAX,
+            i64::MIN,
+            i64::from(i32::MIN),
+        ] {
+            let mut out = String::from("x");
+            push_int(&mut out, n);
+            assert_eq!(out, format!("x{n}"));
+        }
+    }
+
+    #[test]
+    fn the_qual_shortcut_is_the_exact_format() {
+        let check = |qual: f64| {
+            let (mut fast, mut exact) = (String::new(), String::new());
+            format_qual_value_into(qual, &mut fast);
+            format_qual_value_exact_into(qual, &mut exact);
+            assert_eq!(fast, exact, "{qual:?}");
+        };
+        for hundredths in (0..2_000_000u64).step_by(3) {
+            let text = format!("{}.{:02}", hundredths / 100, hundredths % 100);
+            let value: f64 = text.parse().unwrap();
+            check(value / -10.0 * -10.0);
+            check(value);
+            check(value + 0.005);
+            check(value + 0.0049999);
+        }
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        for _ in 0..300_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let unit = (state >> 11) as f64 / (1u64 << 53) as f64;
+            check(unit * 10f64.powi((state % 12) as i32 - 3));
+        }
     }
 
     /// The empty string counts as missing, because the test counts characters.

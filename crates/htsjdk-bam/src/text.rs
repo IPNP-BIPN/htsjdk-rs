@@ -246,6 +246,16 @@ pub fn write_alignment_into(
     mate_reference_name: &str,
     out: &mut String,
 ) -> Option<()> {
+    // The text a SAM line had where the record holds none: 5.0.0 writes it back as read.
+    let text = rec.sam_text.as_deref();
+    let reference_name = match text.and_then(|t| t.reference_name.as_deref()) {
+        Some(name) if rec.reference_index < 0 => name,
+        _ => reference_name,
+    };
+    let mate_reference_name = match text.and_then(|t| t.mate_reference_name.as_deref()) {
+        Some(name) if rec.mate_reference_index < 0 => name,
+        _ => mate_reference_name,
+    };
     out.push_str(&rec.read_name);
     out.push(FIELD_SEPARATOR);
     write!(out, "{}", rec.flags).expect("a String takes any text");
@@ -256,12 +266,18 @@ pub fn write_alignment_into(
     out.push(FIELD_SEPARATOR);
     write!(out, "{}", rec.mapping_quality).expect("a String takes any text");
     out.push(FIELD_SEPARATOR);
-    // `Cigar::to_text`, without its string.
-    if rec.cigar.elements.is_empty() {
-        out.push('*');
-    }
-    for e in &rec.cigar.elements {
-        write!(out, "{}{}", e.length, e.op.to_char() as char).expect("a String takes any text");
+    match text.and_then(|t| t.cigar.as_deref()) {
+        Some(cigar) if rec.cigar.elements.is_empty() => out.push_str(cigar),
+        // `Cigar::to_text`, without its string.
+        _ => {
+            if rec.cigar.elements.is_empty() {
+                out.push('*');
+            }
+            for e in &rec.cigar.elements {
+                write!(out, "{}{}", e.length, e.op.to_char() as char)
+                    .expect("a String takes any text");
+            }
+        }
     }
     out.push(FIELD_SEPARATOR);
     // htsjdk compares the two names by *reference identity*, with a comment noting the strings
@@ -337,6 +353,7 @@ mod tests {
             read_bases: b"ACGT".to_vec(),
             base_qualities: vec![30, 31, 32, 33],
             tags: Default::default(),
+            sam_text: None,
         }
     }
 

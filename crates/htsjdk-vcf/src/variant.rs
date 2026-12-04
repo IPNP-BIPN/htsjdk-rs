@@ -301,9 +301,18 @@ impl VariantContext {
     pub fn calc_vcf_genotype_keys(&self, header_has_genotyping_data: bool) -> Vec<String> {
         // Borrowed keys, so a key every sample carries costs a comparison rather than a String
         // each; `&str` orders as `String` does, so the order is unchanged.
+        let genotypes = self.genotypes.peek();
+        // Every site of a sites-only file: no keys, and no `Vec` to allocate and free for them.
+        if genotypes.is_empty() {
+            return if header_has_genotyping_data {
+                vec!["GT".to_string()]
+            } else {
+                Vec::new()
+            };
+        }
         let mut keys: BTreeSet<&str> = BTreeSet::new();
         let mut saw_good_gt = false;
-        for g in self.genotypes.peek() {
+        for g in genotypes {
             for (k, _) in &g.extended {
                 keys.insert(k);
             }

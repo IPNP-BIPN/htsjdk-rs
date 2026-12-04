@@ -451,19 +451,19 @@
       ]
     },
     {
-      "id": "sam-empty-field",
-      "title": "An empty SAM field at each stringency",
+      "id": "sam-stringency",
+      "title": "SAM line errors at each stringency",
       "status": "oracle-backed",
       "harness": "tools/sam-text-conformance",
-      "why": "htsjdk 5.0.0 reports an empty field through the stringency, so only STRICT refuses on that alone; LENIENT and SILENT parse on, where an empty number is fatal, an empty name, CIGAR, SEQ or QUAL is kept and an empty tag is dropped.",
+      "why": "htsjdk 5.0.0 reports an empty field, a reference name the dictionary lacks, an invalid read base and a tag TextTagCodec cannot decode through the stringency, so only STRICT refuses on that alone; LENIENT and SILENT parse on, where an empty number is fatal, a name, CIGAR or base is written back as read (an empty one too), an undecodable tag is dropped, and a tag name that is not two characters is setAttribute's IllegalArgumentException at every stringency.",
       "compare": {
         "mode": "named"
       },
       "cases": [
         {
-          "dump": "SamEmptyFieldDump",
-          "golden": "crates/htsjdk-bam/tests/data/sam_empty_field.txt.gz",
-          "why": "64 rows from a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64), not yet from the pinned container. Nothing in it depends on the platform."
+          "dump": "SamStringencyDump",
+          "golden": "crates/htsjdk-bam/tests/data/sam_stringency.txt.gz",
+          "why": "208 rows (52 lines and their results at three stringencies) from a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64), checked against the pinned image with run_suite.py. Nothing in it depends on the platform."
         }
       ]
     },
@@ -1733,6 +1733,23 @@
       ]
     },
     {
+      "id": "cram-shared-reference",
+      "title": "One ReferenceSource shared by CRAM readers",
+      "status": "oracle-backed",
+      "harness": "tools/cram-conformance",
+      "why": "One SamReaderFactory.referenceSequence(fa) shares one ReferenceSource across every open(), and 5.0.0 caches its last contig by sequence index alone: a second CRAM whose @SQ order differs is handed the first one's contig 0 and its slice MD5 check throws CRAMException. FastaReference::region_bases_by_index keeps that cache, so one FastaReference passed to both readers fails the same way.",
+      "compare": {
+        "mode": "named"
+      },
+      "cases": [
+        {
+          "dump": "CramSharedReferenceDump",
+          "golden": "crates/htsjdk-cram/tests/data/cram_shared_reference.txt.gz",
+          "why": "3 rows from a local run of this dump against the htsjdk 5.0.0 jars (OpenJDK 17, macOS arm64), checked against the pinned image with run_suite.py. The rows are read results, not CRAM bytes."
+        }
+      ]
+    },
+    {
       "id": "cram-container",
       "status": "oracle-backed",
       "title": "The CRAM file definition and container header",
@@ -1983,6 +2000,11 @@
       "path": "crates/jmath/tests/data/jmath.csv.gz",
       "job": "pow-portability",
       "why": "Compared function by function against a corpus regenerated on real silicon, with per-function pass conditions from decision 0007, rather than by byte equality."
+    },
+    {
+      "path": "crates/jmath/tests/data/jmath.aarch64.csv.gz",
+      "job": "cargo test (jmath conformance::math_is_aarch64_java_math)",
+      "why": "arm64 Java 17's Math, the reference for jmath::math under decision 0052; made once on arm64 hardware by JMathDump.java (tools/jmath-conformance/README.md), which no CI runner here has, so it is checked by the unit test rather than regenerated."
     }
   ]
 }

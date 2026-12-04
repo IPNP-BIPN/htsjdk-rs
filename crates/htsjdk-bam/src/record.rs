@@ -52,6 +52,23 @@ pub struct BamRecord {
     /// Phred scores as raw bytes. Empty means "absent", which encodes as all `0xFF`.
     pub base_qualities: Vec<u8>,
     pub tags: Tags,
+    /// What a SAM line said that the fields above cannot: set only by the text parser, and
+    /// written back only by the text writer. `None` for every record a BAM or CRAM holds.
+    pub sam_text: Option<Box<SamText>>,
+}
+
+/// The text htsjdk 5.0.0's `SAMRecord` keeps from a SAM line read at `LENIENT` or `SILENT`
+/// where the port's record holds an index or a parsed CIGAR: a reference name the dictionary
+/// lacks (an empty one included) and an empty CIGAR, which 5.0.0 writes back as it read them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SamText {
+    /// RNAME, used while `reference_index` is negative.
+    pub reference_name: Option<String>,
+    /// RNEXT as 5.0.0 resolves it (`=` is RNAME's text), used while `mate_reference_index` is
+    /// negative.
+    pub mate_reference_name: Option<String>,
+    /// CIGAR, used while the CIGAR has no elements.
+    pub cigar: Option<String>,
 }
 
 impl Default for BamRecord {
@@ -69,6 +86,7 @@ impl Default for BamRecord {
             read_bases: Vec::new(),
             base_qualities: Vec::new(),
             tags: Tags::new(),
+            sam_text: None,
         }
     }
 }
@@ -444,9 +462,135 @@ impl BamRecord {
                 read_bases,
                 base_qualities,
                 tags,
+                sam_text: None,
             },
             total,
         )))
+    }
+
+    /// [`Self::decode`] into this record, reusing its name, CIGAR, bases and qualities'
+    /// allocations: a reader handing out one record at a time then allocates only the tags. The
+    /// answer is how many bytes it consumed; after `Ok(None)` or an error the fields are
+    /// unspecified. `decode` keeps a body of its own because building on this one cost it 2-5%
+    /// more instructions; `decode_into_agrees_with_decode` holds the two together.
+    pub fn decode_into(&mut self, input: &[u8]) -> Result<Option<usize>, DecodeError> {
+        if input.len() < 4 {
+            // `readInt` raising RuntimeEOFException, which `decode` turns into null.
+            return Ok(None);
+        }
+        let record_length = i32::from_le_bytes(input[0..4].try_into().unwrap());
+        if (record_length as usize) < FIXED_BLOCK_SIZE || record_length < 0 {
+            return Err(DecodeError::InvalidRecordLength(record_length));
+        }
+        let total = 4 + record_length as usize;
+        if input.len() < total {
+            return Err(DecodeError::Truncated {
+                need: total,
+                have: input.len(),
+            });
+        }
+
+        let g4 = |o: usize| i32::from_le_bytes(input[o..o + 4].try_into().unwrap());
+        let reference_index = g4(4);
+        let alignment_start = g4(8) + 1;
+        let read_name_length = input[12] as usize;
+        let mapping_quality = input[13];
+        let _bin = u16::from_le_bytes(input[14..16].try_into().unwrap());
+        let cigar_len = u16::from_le_bytes(input[16..18].try_into().unwrap()) as usize;
+        let flags = u16::from_le_bytes(input[18..20].try_into().unwrap());
+        let read_len = g4(20) as usize;
+        let mate_reference_index = g4(24);
+        let mate_alignment_start = g4(28) + 1;
+        let inferred_insert_size = g4(32);
+
+        let mut p = 4 + FIXED_BLOCK_SIZE;
+        let need = |p: usize, n: usize| -> Result<(), DecodeError> {
+            if p + n > total {
+                Err(DecodeError::Truncated {
+                    need: p + n,
+                    have: total,
+                })
+            } else {
+                Ok(())
+            }
+        };
+
+        need(p, read_name_length)?;
+        // The stored length includes the null terminator, which is not part of the name.
+        let name_bytes = &input[p..p + read_name_length.saturating_sub(1)];
+        // htsjdk's `new String(bytes, 0, len)` under the default charset maps each byte to the
+        // char of that code point, so a byte above 127 becomes a two-byte UTF-8 sequence. Read
+        // names are ASCII in every file anyone has, and ASCII bytes ARE their own UTF-8: the fast
+        // path is the same string without the per-character encode.
+        if self.read_name.capacity() < name_bytes.len() {
+            self.read_name = String::with_capacity(name_bytes.len());
+        } else {
+            self.read_name.clear();
+        }
+        if name_bytes.is_ascii() {
+            // Checked immediately above, so this cannot fail.
+            self.read_name
+                .push_str(std::str::from_utf8(name_bytes).expect("ascii is utf-8"));
+        } else {
+            self.read_name.extend(name_bytes.iter().map(|&b| b as char));
+        }
+        p += read_name_length;
+
+        need(p, cigar_len * CIGAR_SIZE_MULTIPLIER)?;
+        // Decoded straight from the bytes: the intermediate `Vec<u32>` was one allocation per
+        // record for a list read once.
+        let elements = &mut self.cigar.elements;
+        emptied(elements, cigar_len);
+        for i in 0..cigar_len {
+            let o = p + i * 4;
+            let value = u32::from_le_bytes(input[o..o + 4].try_into().unwrap());
+            match Op::from_binary(value & 0x0F) {
+                Some(op) => elements.push(CigarElement {
+                    length: value >> 4,
+                    op,
+                }),
+                None => return Err(DecodeError::UnknownCigarOperator(value & 0x0F)),
+            }
+        }
+        p += cigar_len * CIGAR_SIZE_MULTIPLIER;
+
+        let packed = read_len.div_ceil(2);
+        need(p, packed)?;
+        bases::compressed_bases_into(read_len, input, p, &mut self.read_bases);
+        p += packed;
+
+        need(p, read_len)?;
+        let raw_quals = &input[p..p + read_len];
+        // All-0xFF is the on-disk spelling of "no qualities"; htsjdk surfaces it as such.
+        if read_len > 0 && raw_quals.iter().all(|&b| b == 0xFF) {
+            self.base_qualities.clear();
+        } else {
+            emptied(&mut self.base_qualities, read_len);
+            self.base_qualities.extend_from_slice(raw_quals);
+        }
+        p += read_len;
+
+        self.tags = Tags::read_lazily(&input[p..total], &input[4 + FIXED_BLOCK_SIZE..p])
+            .map_err(|error| DecodeError::MalformedTags(error.to_string()))?;
+        self.flags = flags;
+        self.reference_index = reference_index;
+        self.alignment_start = alignment_start;
+        self.mapping_quality = mapping_quality;
+        self.mate_reference_index = mate_reference_index;
+        self.mate_alignment_start = mate_alignment_start;
+        self.inferred_insert_size = inferred_insert_size;
+        self.sam_text = None;
+        Ok(Some(total))
+    }
+}
+
+/// `v` emptied with room for `n`: a vector without it is replaced by one allocated at that size,
+/// which is cheaper than growing an empty one.
+fn emptied<T>(v: &mut Vec<T>, n: usize) {
+    if v.capacity() < n {
+        *v = Vec::with_capacity(n);
+    } else {
+        v.clear();
     }
 }
 
@@ -551,6 +695,7 @@ mod tests {
             read_bases: b"ACGT".to_vec(),
             base_qualities: vec![30, 30, 30, 30],
             tags: Tags::new(),
+            sam_text: None,
         }
     }
 
@@ -803,5 +948,73 @@ mod tests {
         let before = rec.clone();
         rec.encode().unwrap();
         assert_eq!(rec, before);
+    }
+
+    /// `decode_into` over a record left by whatever was decoded before, a longer read or a failed
+    /// decode, answers what `decode` answers: the same record, length and error, on every
+    /// truncation of a handful of shapes and with each byte of them flipped.
+    #[test]
+    fn decode_into_agrees_with_decode() {
+        let mut long = mapped_read();
+        long.read_name = "a_much_longer_read_name:1101:2207".into();
+        long.cigar = Cigar::new(
+            [
+                (10, Op::S),
+                (60, Op::M),
+                (2, Op::I),
+                (78, Op::M),
+                (1, Op::H),
+            ]
+            .map(|(length, op)| CigarElement { length, op })
+            .to_vec(),
+        );
+        long.read_bases = (0..150).map(|i| b"ACGTN"[i % 5]).collect();
+        long.base_qualities = (0..150).map(|i| (i % 41) as u8).collect();
+        long.tags.insert(Tag::new(b"NM"), TagValue::Int(3));
+        let mut absent = mapped_read();
+        absent.base_qualities.clear();
+        let mut odd = mapped_read();
+        odd.read_bases = b"ACGTA".to_vec();
+        odd.base_qualities = vec![20; 5];
+        odd.cigar = Cigar::new(vec![CigarElement {
+            length: 5,
+            op: Op::M,
+        }]);
+        odd.read_name = "na\u{ef}ve".into();
+        let empty = BamRecord {
+            flags: READ_UNMAPPED_FLAG,
+            ..BamRecord::default()
+        };
+        let mut inputs: Vec<Vec<u8>> = [long, mapped_read(), absent, odd, empty]
+            .iter()
+            .map(|r| r.encode().unwrap())
+            .collect();
+        inputs.push(samtools_record());
+        // A record the SAM text parser left behind: a BAM record has no text.
+        let mut dirty = BamRecord {
+            sam_text: Some(Box::default()),
+            ..BamRecord::default()
+        };
+        let mut agree = |bytes: &[u8]| match (BamRecord::decode(bytes), dirty.decode_into(bytes)) {
+            (Ok(Some((record, used))), Ok(Some(into))) => {
+                assert_eq!(used, into);
+                assert_eq!(dirty, record);
+            }
+            (Ok(None), Ok(None)) => {}
+            (Err(want), Err(got)) => assert_eq!(want, got),
+            (want, got) => panic!("decode {want:?}, decode_into {got:?}"),
+        };
+        for bytes in &inputs {
+            agree(bytes);
+            for cut in 0..bytes.len() {
+                agree(&bytes[..cut]);
+            }
+            for at in 0..bytes.len() {
+                let mut flipped = bytes.clone();
+                flipped[at] ^= 0xFF;
+                agree(&flipped);
+                agree(bytes);
+            }
+        }
     }
 }

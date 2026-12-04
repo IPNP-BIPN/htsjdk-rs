@@ -64,7 +64,7 @@ divergence from the oracle in its own right (see the last section).
 | CRAM quality scores with a byte-array HUFFMAN encoding can be read | #1854 | b | #290 took it; reverted to 5.0.0: `Encoding not found: value type=BYTE_ARRAY, encoding id=HUFFMAN` |
 | CRAM iterators over one seekable stream no longer cut each other short | #1908 | a | no counterpart: each reader owns its bytes |
 | A CRAM opened by `Path` is read through a buffer (speed on NFS) | #1822 | a | not present: the stream reader fills 1 MiB at a time |
-| `ReferenceSource` keyed on the contig's name: one source serving CRAMs with `@SQ` in different orders | #1875 | b ⚑ | kept by name: no input reaches 5.0.0's index-keyed miss through the port; see the last section |
+| `ReferenceSource` keyed on the contig's name: one source serving CRAMs with `@SQ` in different orders | #1875 | b ⚑ | 5.0.0's: `FastaReference::region_bases_by_index` caches the last contig by index; one source shared by two readers fails as 5.0.0 does (`cram-shared-reference`) |
 | `CRAMFileReader` constructors without a stringency use `SILENT` | #1909 | c | |
 | The beta CRAM encoders write the version they name | #1906 | c | |
 | A CRAM reader on a stream that can't seek throws `IllegalStateException`, not NPE | #1791 | a | no counterpart: no query on a stream |
@@ -216,17 +216,18 @@ These came from no upstream fix. What is left:
   (`bam-empty-block`, 28 cases). Consumers that build a `BamReader` with `new` still read on, as
   6.0.0 does, and so do `decompress_all` and `BgzfReader` for text formats (VCF.gz, tabix): there
   5.0.0's cut falls at its readers' buffer boundaries, which are not ported.
-- **`ReferenceSource` keyed on name** (⚑ above). 5.0.0 caches the last contig by sequence index,
-  so one source object shared by readers whose `@SQ` orders differ can hand back the wrong contig.
-  The port's readers and writers each hold their own source and one dictionary, where index and name
-  agree, so no input reaches the difference; one source shared across dictionaries would need an
-  index-aware trait method.
+- **One `ReferenceSource` per input in the consumers** (⚑ above). One
+  `SamReaderFactory.referenceSequence(fa)` shares one source across every input in 5.0.0, and its
+  index-keyed cache makes a second CRAM whose `@SQ` order differs fail its MD5 check. The port
+  reproduces that when one `FastaReference` is passed to both readers; a consumer that opens a
+  source per input reads both.
 - **The compressor of a CRAM `B` array tag's block.** Written by the port, the block is rANS Nx16;
   5.0.0 (measured locally on `cram-data-loss`'s `unsigned-arrays`) makes it GZIP. The decoded
   contents were compared block by block and are identical; only the compressed bytes differ.
 
-Fixed since this triage was first written: an empty interior SAM field is reported by stringency as
-5.0.0 does (`sam-empty-field`), CRAM 3.1 read names past 0x7F are tokenised and decoded as 5.0.0
+Fixed since this triage was first written: an empty field, an unknown reference name, an invalid
+read base and an undecodable tag in a SAM line are reported by stringency as 5.0.0 does, and an
+unknown or empty RNAME, RNEXT or CIGAR is written back as read (`sam-stringency`), CRAM 3.1 read names past 0x7F are tokenised and decoded as 5.0.0
 does, failures included (`cram-name-tokeniser`), `@RG DT` is rewritten in UTC as 5.0.0 does (#318), and
 `VcfHeader::sorted_lines` keeps one contig per index as 5.0.0's `TreeSet` does (`fix/match-htsjdk-500`), which a merge
 of differing dictionaries needs.
