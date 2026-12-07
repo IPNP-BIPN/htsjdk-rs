@@ -2,7 +2,8 @@
 name = "htsjdk-cram"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# Includes ported code under other licences; see NOTICE and THIRD-PARTY-NOTICES.
+license = "MIT AND Apache-2.0 AND BSD-3-Clause"
 repository.workspace = true
 description = "CRAM container model, codecs and CRAI matching htsjdk byte for byte"
 

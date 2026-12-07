@@ -1,3 +1,15 @@
+// SPDX-License-Identifier: MIT AND Apache-2.0
+//
+// Portions of this file are translated to Rust from code licensed under the Apache
+// License, Version 2.0: htsjdk CompressionHeader.
+// Copyright 2013 EMBL-EBI
+// Licensed under the Apache License, Version 2.0 (the "License"); you may not use
+// this file except in compliance with the License. You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0 or in THIRD-PARTY-NOTICES. Unless required by
+// applicable law or agreed to in writing, software distributed under the License is
+// distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND.
+// Changed: translated from Java to Rust by Benjamin Demaille, 2026.
+
 //! A whole CRAM file, from its first byte to the blocks its records are read from.
 //!
 //! Every piece has a module and a suite of its own: [`crate::container`] for the file definition

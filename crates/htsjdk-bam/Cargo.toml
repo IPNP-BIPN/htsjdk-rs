@@ -2,7 +2,8 @@
 name = "htsjdk-bam"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# Includes ported code under other licences; see NOTICE and THIRD-PARTY-NOTICES.
+license = "MIT AND Apache-2.0"
 repository.workspace = true
 description = "Byte-level port of htsjdk's BAM record codec"
 

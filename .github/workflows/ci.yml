@@ -51,6 +51,12 @@ jobs:
         # headers. This makes that reading mechanical so the next one fails here instead.
         run: python3 tools/audit/provenance.py crates
 
+      - name: Every file ported from Apache-2.0 code keeps its notice
+        # Apache 2.0 section 4: a derivative keeps the original copyright notice in each file
+        # and says it was changed. Covers htsjdk's CRAM classes (EMBL-EBI), Murmur3 (Guava),
+        # Commons Math, Hipparchus and Commons JEXL.
+        run: python3 tools/audit/apache_headers.py
+
       - name: A file already explained does not lose its explanations
         # docs/COMMENTING.md. The guard is a ratchet, not a floor for the whole tree: it fails only
         # when a file on tools/audit/commented.txt drops below the density it was recorded at, so
