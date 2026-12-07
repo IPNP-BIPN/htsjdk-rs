@@ -56,3 +56,44 @@ fn http_cannot_be_written() {
     let error = htsjdk_nio::upload(&local, "https://example.org/x").unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
 }
+
+#[test]
+#[ignore = "needs fake-gcs-server at STORAGE_EMULATOR_HOST with bucket `remote-io`"]
+fn staging_copies_inputs_with_their_index_and_uploads_outputs_with_theirs() {
+    use htsjdk_nio::stage::{stage, Role};
+    let tmp = std::env::temp_dir().join(format!("htsjdk-nio-stage-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    for (name, bytes) in [("in.bam", &b"bam"[..]), ("in.bai", b"bai")] {
+        let local = tmp.join(name);
+        std::fs::write(&local, bytes).unwrap();
+        htsjdk_nio::upload(&local, &format!("gs://remote-io/stage/{name}")).unwrap();
+    }
+    let args: Vec<String> = [
+        "-I",
+        "gs://remote-io/stage/in.bam",
+        "-O",
+        "gs://remote-io/stage/out/o.bam",
+    ]
+    .iter()
+    .map(|arg| arg.to_string())
+    .collect();
+    let staged = stage(&args, &tmp, |_, _| Role::Unknown).unwrap();
+    let input = std::path::Path::new(&staged.args[1]);
+    assert_eq!(std::fs::read(input).unwrap(), b"bam");
+    assert_eq!(
+        std::fs::read(input.with_file_name("in.bai")).unwrap(),
+        b"bai"
+    );
+    let output = std::path::Path::new(&staged.args[3]).to_path_buf();
+    std::fs::write(&output, b"out").unwrap();
+    std::fs::write(output.with_file_name("o.bai"), b"index").unwrap();
+    staged.finish(true).unwrap();
+    assert_eq!(
+        htsjdk_nio::read("gs://remote-io/stage/out/o.bam").unwrap(),
+        b"out"
+    );
+    assert_eq!(
+        htsjdk_nio::read("gs://remote-io/stage/out/o.bai").unwrap(),
+        b"index"
+    );
+}

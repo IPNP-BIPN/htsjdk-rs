@@ -20,6 +20,8 @@
 //! Writing goes through a local file: [`upload`] copies it to the bucket once the tool has written
 //! it, in one request or in parts.
 
+pub mod stage;
+
 use object_store::aws::AmazonS3Builder;
 use object_store::gcp::GoogleCloudStorageBuilder;
 use object_store::http::HttpBuilder;
