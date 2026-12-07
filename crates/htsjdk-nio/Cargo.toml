@@ -1,0 +1,20 @@
+[package]
+name = "htsjdk-nio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "gs://, s3:// and http(s):// paths for htsjdk-rs readers and writers, as GATK's NIO providers give them to htsjdk"
+
+# This crate depends on no other htsjdk-rs crate, so a port pinned to an older htsjdk-rs revision
+# can take it alone without moving the codecs it pins.
+[dependencies]
+object_store = { version = "0.14.2", default-features = false, features = ["gcp", "aws", "http"] }
+tokio = { version = "1", features = ["rt-multi-thread", "io-util", "fs"] }
+http = "1"
+futures-core = "0.3"
+
+[dev-dependencies]
+htsjdk-bam = { path = "../htsjdk-bam" }
+htsjdk-bgzf = { path = "../htsjdk-bgzf" }
+htsjdk-vcf = { path = "../htsjdk-vcf" }

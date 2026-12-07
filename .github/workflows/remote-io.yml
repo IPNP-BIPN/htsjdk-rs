@@ -1,0 +1,55 @@
+# gs://, s3:// and http(s):// I/O (crates/htsjdk-nio).
+#
+# Reads: public objects only (the Broad's reference bucket, GATK's test data, GIAB over HTTPS and
+# S3), with no credentials, so the job costs nothing and needs no secret.
+# Writes: local emulators only, started here: fake-gcs-server (the XML-API build object_store's
+# own CI uses) for gs://, and Adobe S3Mock for s3:// with its multipart upload.
+name: remote-io
+
+on:
+  pull_request:
+    paths:
+      - "crates/htsjdk-nio/**"
+      - "Cargo.lock"
+      - ".github/workflows/remote-io.yml"
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  remote-io:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          # Pinned; must match rust-toolchain.toml.
+          toolchain: "1.98.0"
+      - uses: Swatinem/rust-cache@v2
+      - name: Start the emulators
+        run: |
+          docker run -d --name gcs -p 4443:4443 tustvold/fake-gcs-server -scheme http -backend memory -public-host localhost:4443
+          docker run -d --name s3 -p 9090:9090 -e COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS=remote-io adobe/s3mock
+          for _ in $(seq 60); do
+            curl -sf -o /dev/null http://localhost:9090/remote-io && curl -sf -o /dev/null http://localhost:4443/storage/v1/b && break
+            sleep 2
+          done
+          curl -sf -X POST -H 'content-type: application/json' -d '{"name":"remote-io"}' http://localhost:4443/storage/v1/b
+      - name: Offline tests
+        run: cargo test -p htsjdk-nio --locked
+      - name: Public buckets and emulators
+        env:
+          STORAGE_EMULATOR_HOST: localhost:4443
+          AWS_ENDPOINT: http://localhost:9090
+          AWS_ALLOW_HTTP: "true"
+          AWS_ACCESS_KEY_ID: emulator
+          AWS_SECRET_ACCESS_KEY: emulator
+        run: |
+          # The public-bucket reads must not go to the emulator: run them in their own process.
+          env -u STORAGE_EMULATOR_HOST -u AWS_ENDPOINT -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY \
+            cargo test -p htsjdk-nio --locked --test public_buckets -- --ignored
+          cargo test -p htsjdk-nio --locked --test emulator_writes -- --ignored
