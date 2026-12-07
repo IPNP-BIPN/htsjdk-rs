@@ -15,8 +15,72 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changes:
+    name: What this run has to check
+    # The free plan runs 20 jobs at a time for the whole organisation. A pull request that changes
+    # prose only builds nothing, and one that changes a crate tests that crate and the workspace
+    # crates that depend on it. `CI complete` is required by main's ruleset, which is why this is
+    # an `if` per job and not a `paths:` on the workflow: a workflow filtered out reports no check
+    # at all, and the pull request could never merge.
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+      packages: ${{ steps.diff.outputs.packages }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # A pull request checks out its merge commit, whose first parent is the base it merges
+          # into, so HEAD^1..HEAD is exactly what the pull request changes today.
+          fetch-depth: 2
+
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, tomllib
+          from pathlib import Path
+
+          out = open(os.environ["GITHUB_OUTPUT"], "a")
+          if os.environ["EVENT"] != "pull_request":
+              # main, a dispatch and the nightly check everything.
+              out.write("code=true\npackages=--workspace\n")
+              raise SystemExit
+          files = subprocess.run(["git", "diff", "--name-only", "HEAD^1", "HEAD"],
+                                 capture_output=True, text=True, check=True).stdout.split()
+          prose = lambda f: f.endswith(".md") or f.startswith("docs/") or f.startswith("LICENSE")
+          code = [f for f in files if not prose(f)]
+          # Each crate, and the workspace crates that depend on it: a change to the engine is
+          # tested through the tools built on it.
+          deps = {}
+          for manifest in Path("crates").glob("*/Cargo.toml"):
+              toml = tomllib.loads(manifest.read_text())
+              names = set()
+              for table in ("dependencies", "dev-dependencies", "build-dependencies"):
+                  names |= set(toml.get(table, {}))
+              deps[manifest.parent.name] = (toml["package"]["name"], names)
+          touched = {f.split("/")[1] for f in code if f.startswith("crates/")}
+          if not code:
+              packages = ""
+          elif any(not f.startswith("crates/") for f in code) or not touched <= set(deps):
+              # Cargo.toml, Cargo.lock, tools/, .github/: anything outside one crate can reach all.
+              packages = "--workspace"
+          else:
+              names = {deps[d][0] for d in touched}
+              grown = True
+              while grown:
+                  more = {n for n, d in deps.values() if d & names} - names
+                  names |= more
+                  grown = bool(more)
+              packages = " ".join(f"-p {n}" for n in sorted(names))
+          print(f"{len(files)} files, {len(code)} outside prose; cargo test {packages or '(none)'}")
+          out.write(f"code={'true' if code else 'false'}\npackages={packages}\n")
+          PY
+
   test:
     name: Test on real x86-64
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -69,7 +133,7 @@ jobs:
 
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace --release
+      - run: cargo test --release ${{ needs.changes.outputs.packages }}
       - name: The igzip port against ISA-L itself
         run: cargo test -p gkl-deflate --release --features isal agrees_with_linked_isal
 
@@ -88,6 +152,8 @@ jobs:
 
   determinism:
     name: "Determinism: same input, different environment"
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -128,6 +194,8 @@ jobs:
 
   fuzz:
     name: "Differential fuzzing of the byte-level parsers"
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
