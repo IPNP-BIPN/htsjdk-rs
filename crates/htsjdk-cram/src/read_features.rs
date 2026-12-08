@@ -1,3 +1,17 @@
+// SPDX-License-Identifier: MIT AND Apache-2.0
+//
+// Portions of this file are translated to Rust from code licensed under the Apache
+// License, Version 2.0: htsjdk BaseQualityScore, htsjdk Bases, htsjdk ByteArrayLenEncoding, htsjdk
+// InsertBase, htsjdk Insertion, htsjdk ReadBase, htsjdk ReadFeature, htsjdk Scores, htsjdk
+// SoftClip, htsjdk Substitution, htsjdk SubstitutionMatrix.
+// Copyright 2013 EMBL-EBI
+// Licensed under the Apache License, Version 2.0 (the "License"); you may not use
+// this file except in compliance with the License. You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0 or in THIRD-PARTY-NOTICES. Unless required by
+// applicable law or agreed to in writing, software distributed under the License is
+// distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND.
+// Changed: translated from Java to Rust by Benjamin Demaille, 2026.
+
 //! How a record becomes read features: the first half of the CRAM record model.
 //!
 //! Ported from `htsjdk.samtools.cram.structure.CRAMRecordReadFeatures` and the twelve classes of

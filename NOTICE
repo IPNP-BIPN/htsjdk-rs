@@ -5,4 +5,26 @@ This product is a Rust port of htsjdk (https://github.com/samtools/htsjdk),
 Copyright (c) 2009-2024 The Broad Institute, licensed under the MIT License.
 It is not the official htsjdk and is not affiliated with or endorsed by its authors.
 
-The notices of the other projects whose code it ports are in THIRD-PARTY-NOTICES.
+htsjdk-rs is under the MIT License (LICENSE), except that some of its files are translated
+from code licensed under the Apache License, Version 2.0. Those files keep that licence and
+their original copyright notice in their header, which tools/audit/apache_headers.py checks
+in CI. They are:
+
+- crates/htsjdk-cram: htsjdk's CRAM implementation, from EBI's cramtools.
+  Copyright 2013-2016 EMBL-EBI.
+- crates/htsjdk-bam/src/murmur3.rs: Murmur3, as htsjdk carries it.
+  Copyright (C) 2011 The Guava Authors.
+- crates/jmath: Apache Commons Math 3.5, whose NOTICE file reads:
+
+  Apache Commons Math
+  Copyright 2001-2015 The Apache Software Foundation
+
+  This product includes software developed at
+  The Apache Software Foundation (http://www.apache.org/).
+
+  This product includes software developed for Orekit by
+  CS Systèmes d'Information (http://www.c-s.fr/)
+  Copyright 2010-2012 CS Systèmes d'Information
+
+The Apache License 2.0 text, and the notices of the other projects whose code htsjdk-rs
+ports, are in THIRD-PARTY-NOTICES.

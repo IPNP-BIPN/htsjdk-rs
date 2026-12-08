@@ -2,7 +2,8 @@
 name = "gkl-deflate"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# Includes ported code under other licences; see NOTICE and THIRD-PARTY-NOTICES.
+license = "MIT AND Zlib AND BSD-3-Clause"
 repository.workspace = true
 description = "A deflate compressor reproducing GKL's bytes, ported from zlib and ISA-L"
 

@@ -1,3 +1,16 @@
+// SPDX-License-Identifier: MIT AND Apache-2.0
+//
+// Portions of this file are translated to Rust from code licensed under the Apache
+// License, Version 2.0: htsjdk Bases, htsjdk CramRecordWriter, htsjdk DataSeries, htsjdk
+// DataSeriesType, htsjdk ReadFeature, htsjdk Scores, htsjdk Substitution.
+// Copyright 2013 EMBL-EBI
+// Licensed under the Apache License, Version 2.0 (the "License"); you may not use
+// this file except in compliance with the License. You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0 or in THIRD-PARTY-NOTICES. Unless required by
+// applicable law or agreed to in writing, software distributed under the License is
+// distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND.
+// Changed: translated from Java to Rust by Benjamin Demaille, 2026.
+
 //! Writing a CRAM record: the same data series as the read side, in the same order.
 //!
 //! Ported from `htsjdk.samtools.cram.encoding.writer.CramRecordWriter.writeCRAMRecord` at

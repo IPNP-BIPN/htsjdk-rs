@@ -2,7 +2,8 @@
 name = "jmath"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# Includes ported code under other licences; see NOTICE and THIRD-PARTY-NOTICES.
+license = "MIT AND Apache-2.0 AND BSD-3-Clause AND SunPro"
 repository.workspace = true
 description = "Java-semantics floating point, bit-identical to the reference JVM"
 
