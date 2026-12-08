@@ -14,7 +14,7 @@
 //! | `--gcs-project-for-requester-pays` | `x-goog-user-project`, sent to a bucket once it answers that it is requester-pays (GATK's `autoDetectRequesterPays`) |
 //! | `--cloud-prefetch-buffer` (default 40 MB) | the bytes fetched ahead of a read |
 //! | `setGenerousTimeouts`: 1 s first retry delay, doubling, 256 s at most, 4000 s in all, 120 s connect and read timeouts | the same |
-//! | Application Default Credentials | the same order: `GOOGLE_APPLICATION_CREDENTIALS`, gcloud's ADC file, the metadata server; none of them reachable means anonymous requests, which reach public buckets |
+//! | Application Default Credentials | the same order: `GOOGLE_APPLICATION_CREDENTIALS`, gcloud's ADC file, a GCE metadata server (one that answers `Metadata-Flavor: Google`; Azure's, at the same address, is not one); none of them means anonymous requests, which reach public buckets |
 //! | `STORAGE_EMULATOR_HOST` | the same: requests go to the emulator, with no credentials |
 //!
 //! Writing goes through a local file: [`upload`] copies it to the bucket once the tool has written
@@ -172,12 +172,70 @@ fn client_options(headers: Option<(&str, &str)>) -> io::Result<ClientOptions> {
     Ok(options)
 }
 
-/// Whether a cloud VM's metadata server answers, which is where ADC looks last.
-fn metadata_server_reachable() -> bool {
-    static REACHABLE: OnceLock<bool> = OnceLock::new();
-    *REACHABLE.get_or_init(|| {
-        let address = std::net::SocketAddr::from(([169, 254, 169, 254], 80));
-        std::net::TcpStream::connect_timeout(&address, Duration::from_millis(500)).is_ok()
+/// One HTTP/1.0 request to the link-local metadata address, the whole response as text. Other
+/// clouds answer there too (Azure's IMDS does), so a connection alone says nothing about which.
+fn metadata_request(request: &str) -> Option<String> {
+    use std::io::Write;
+    let address = std::net::SocketAddr::from(([169, 254, 169, 254], 80));
+    let timeout = Duration::from_millis(500);
+    let mut stream = std::net::TcpStream::connect_timeout(&address, timeout).ok()?;
+    stream.set_read_timeout(Some(timeout)).ok()?;
+    stream.set_write_timeout(Some(timeout)).ok()?;
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response).ok()?;
+    Some(response)
+}
+
+/// A 200 response's body, if the response is a 200 carrying `header` (lower case) when one is asked.
+fn ok_body<'a>(response: &'a str, header: Option<&str>) -> Option<&'a str> {
+    let (head, body) = response.split_once("\r\n\r\n")?;
+    let status_ok = head.lines().next()?.split_whitespace().nth(1) == Some("200");
+    let has_header = header.is_none_or(|wanted| {
+        head.lines()
+            .skip(1)
+            .any(|line| line.to_ascii_lowercase().replace(' ', "") == wanted)
+    });
+    (status_ok && has_header).then_some(body)
+}
+
+/// A GCE metadata server with a service account, as ADC finds it: Google's answers carry
+/// `Metadata-Flavor: Google`.
+fn gce_service_account() -> bool {
+    static FOUND: OnceLock<bool> = OnceLock::new();
+    *FOUND.get_or_init(|| {
+        metadata_request(
+            "GET /computeMetadata/v1/instance/service-accounts/default/email HTTP/1.0\r\n\
+             Host: metadata.google.internal\r\nMetadata-Flavor: Google\r\n\r\n",
+        )
+        .is_some_and(|response| ok_body(&response, Some("metadata-flavor:google")).is_some())
+    })
+}
+
+/// An EC2 instance with an IAM role: an IMDSv2 token, then a non-empty role list. An instance
+/// without a role cannot sign either, so it reads public buckets unsigned.
+fn ec2_instance_role() -> bool {
+    static FOUND: OnceLock<bool> = OnceLock::new();
+    *FOUND.get_or_init(|| {
+        let Some(response) = metadata_request(
+            "PUT /latest/api/token HTTP/1.0\r\nHost: 169.254.169.254\r\n\
+             X-aws-ec2-metadata-token-ttl-seconds: 60\r\nContent-Length: 0\r\n\r\n",
+        ) else {
+            return false;
+        };
+        let Some(token) = ok_body(&response, None)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        else {
+            return false;
+        };
+        metadata_request(&format!(
+            "GET /latest/meta-data/iam/security-credentials/ HTTP/1.0\r\n\
+             Host: 169.254.169.254\r\nX-aws-ec2-metadata-token: {token}\r\n\r\n"
+        ))
+        .is_some_and(|response| {
+            ok_body(&response, None).is_some_and(|roles| !roles.trim().is_empty())
+        })
     })
 }
 
@@ -200,7 +258,7 @@ fn google_credentials_available() -> bool {
     .iter()
     .any(|name| env_set(name))
         || adc_file
-        || metadata_server_reachable()
+        || gce_service_account()
 }
 
 fn aws_credentials_available() -> bool {
@@ -211,7 +269,7 @@ fn aws_credentials_available() -> bool {
     ]
     .iter()
     .any(|name| env_set(name))
-        || metadata_server_reachable()
+        || ec2_instance_role()
 }
 
 fn build(kind: &str, root: &str, user_project: Option<&str>) -> io::Result<Arc<dyn ObjectStore>> {
@@ -569,6 +627,22 @@ pub fn upload(local: &Path, url: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_metadata_answer_counts_only_from_its_own_cloud() {
+        let google = "HTTP/1.0 200 OK\r\nMetadata-Flavor: Google\r\n\r\nsa@p.iam";
+        assert_eq!(
+            ok_body(google, Some("metadata-flavor:google")),
+            Some("sa@p.iam")
+        );
+        // Azure's IMDS at the same address: a 404 to Google's path, a 411 to AWS's token PUT.
+        let azure = "HTTP/1.1 404 Not Found\r\nContent-Type: application/xml\r\n\r\n<Error/>";
+        assert_eq!(ok_body(azure, Some("metadata-flavor:google")), None);
+        let unflavoured = "HTTP/1.1 200 OK\r\nServer: x\r\n\r\nbody";
+        assert_eq!(ok_body(unflavoured, Some("metadata-flavor:google")), None);
+        assert_eq!(ok_body("HTTP/1.1 411 Length Required\r\n\r\n", None), None);
+        assert_eq!(ok_body(unflavoured, None), Some("body"));
+    }
 
     #[test]
     fn locations() {
