@@ -347,6 +347,7 @@ impl Stream {
 
     fn send_mtf_values(&mut self) {
         let alpha_size = self.n_in_use + 2;
+        #[allow(clippy::needless_range_loop)]
         for t in 0..N_GROUPS {
             self.len[t][..alpha_size].fill(GREATER_ICOST);
         }
