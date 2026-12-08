@@ -14,7 +14,9 @@
 //! substitution gets the shortest code.
 //!
 //! Ported from `htsjdk.samtools.cram.structure.SubstitutionMatrix` and `SubstitutionBase` at
-//! htsjdk 4.2.0, and from `java.util.TimSort`'s small-array path, which the ranking depends on.
+//! htsjdk 4.2.0. The ranking also depends on the sort algorithm documented in decision 0053, Tim
+//! Peters' list sort (CPython `Objects/listsort.txt`), and [`java_sort`] is written from that
+//! description.
 //!
 //! [`crate::preservation_map`] measured the `SM` key as five bytes and left them opaque. Each byte
 //! is a packed vector of four two-bit codes, one per possible substitute of that reference base, in
@@ -288,49 +290,50 @@ fn compare(left: &(u8, usize, i64, u8), right: &(u8, usize, i64, u8)) -> std::cm
     (left.1 as i32).cmp(&(right.1 as i32))
 }
 
-/// `java.util.Arrays.sort(T[], Comparator)` for an array below `MIN_MERGE`, which is the only path
-/// a four-element array can take.
+/// `Arrays.sort` with a comparator, for an array as short as the four substitutes of a base.
 ///
-/// Ported rather than delegated to Rust's sort because the comparator above is **not** a total
-/// order: with an inconsistent comparator two sorts can disagree, so the one that decides the bytes
-/// has to be the one htsjdk runs. Rust's `sort_by` is also entitled to panic on an inconsistent
-/// comparator, and htsjdk's does not.
+/// Written from the description in decision 0053 of Tim Peters' list sort (CPython
+/// `Objects/listsort.txt`) below its merge threshold. Because [`compare`] is not a total order, the
+/// ranking depends on exactly which pairs are compared, so this makes those comparisons and no
+/// others, and asks only whether the answer is `Less`.
 fn java_sort<T, F>(values: &mut [T], compare: F)
 where
     F: Fn(&T, &T) -> std::cmp::Ordering,
 {
-    use std::cmp::Ordering;
-    let length = values.len();
-    if length < 2 {
+    let less = |a: &T, b: &T| compare(a, b) == std::cmp::Ordering::Less;
+    let n = values.len();
+    if n < 2 {
         return;
     }
-    // `countRunAndMakeAscending`.
-    let mut run_hi = 1usize;
-    if compare(&values[run_hi], &values[0]) == Ordering::Less {
-        run_hi += 1;
-        while run_hi < length && compare(&values[run_hi], &values[run_hi - 1]) == Ordering::Less {
-            run_hi += 1;
+
+    // Step 1, the leading run. A strictly descending run is reversed, which is stable only
+    // because no two of its elements compare equal.
+    let mut run = 2;
+    if less(&values[1], &values[0]) {
+        while run < n && less(&values[run], &values[run - 1]) {
+            run += 1;
         }
-        values[..run_hi].reverse();
+        values[..run].reverse();
     } else {
-        run_hi += 1;
-        while run_hi < length && compare(&values[run_hi], &values[run_hi - 1]) != Ordering::Less {
-            run_hi += 1;
+        while run < n && !less(&values[run], &values[run - 1]) {
+            run += 1;
         }
     }
 
-    // `binarySort`, starting past the run that is already ordered.
-    for start in run_hi..length {
-        let (mut left, mut right) = (0usize, start);
-        while left < right {
-            let mid = (left + right) >> 1;
-            if compare(&values[start], &values[mid]) == Ordering::Less {
-                right = mid;
+    // Step 2, binary insertion of the rest. Going right on "not less" puts an element after
+    // every equal one already placed, which keeps the sort stable.
+    for i in run..n {
+        let (mut lo, mut hi) = (0, i);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if less(&values[i], &values[mid]) {
+                hi = mid;
             } else {
-                left = mid + 1;
+                lo = mid + 1;
             }
         }
-        values[left..=start].rotate_right(1);
+        // Moves element `i` down to `lo` and shifts `lo..i` up by one.
+        values[lo..=i].rotate_right(1);
     }
 }
 
@@ -405,5 +408,31 @@ mod tests {
         let error = matrix.base(b'A', 100).expect_err("no such code");
         assert_eq!(error, MatrixError::NoSubstitutionBase(b'A'));
         assert!(error.message().contains("invalid base 'A'"));
+    }
+
+    /// With a comparator that is a total order the sort must agree with any stable sort: every
+    /// permutation of four distinct keys, and every assignment of keys from {0, 1, 2} to four
+    /// tagged elements, which covers ties.
+    #[test]
+    fn the_small_sort_is_a_stable_sort_under_a_total_order() {
+        let by_key = |a: &(u8, usize), b: &(u8, usize)| a.0.cmp(&b.0);
+        let mut inputs: Vec<[(u8, usize); 4]> = Vec::new();
+        for code in 0..256usize {
+            let keys = [code % 4, code / 4 % 4, code / 16 % 4, code / 64];
+            let distinct = keys
+                .iter()
+                .all(|k| keys.iter().filter(|j| *j == k).count() == 1);
+            if distinct || keys.iter().all(|k| *k < 3) {
+                inputs.push(std::array::from_fn(|i| (keys[i] as u8, i)));
+            }
+        }
+        assert_eq!(inputs.len(), 24 + 81);
+        for input in inputs {
+            let mut ours = input;
+            java_sort(&mut ours, by_key);
+            let mut expected = input;
+            expected.sort_by(by_key);
+            assert_eq!(ours, expected, "input {input:?}");
+        }
     }
 }
