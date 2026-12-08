@@ -25,13 +25,24 @@ fn trees_deeper_than_the_limit_are_shortened_without_overflow() {
         let data: Vec<u8> = (0..len)
             .map(|_| {
                 let mut r = rnd() % total;
-                w.iter().position(|&x| if r < x { true } else { r -= x; false }).unwrap() as u8
+                w.iter()
+                    .position(|&x| {
+                        if r < x {
+                            true
+                        } else {
+                            r -= x;
+                            false
+                        }
+                    })
+                    .unwrap() as u8
             })
             .collect();
         let level = 1 + (rnd() % 9) as usize;
         let compressed = gkl_deflate::deflate(&data, level);
         let mut out = Vec::new();
-        flate2::read::DeflateDecoder::new(&compressed[..]).read_to_end(&mut out).unwrap();
+        flate2::read::DeflateDecoder::new(&compressed[..])
+            .read_to_end(&mut out)
+            .unwrap();
         assert_eq!(out, data, "trial {trial}, level {level}");
     }
 }
