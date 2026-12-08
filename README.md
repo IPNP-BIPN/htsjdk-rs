@@ -22,11 +22,21 @@ and block-fill policy to the implementation, so byte equality between HTSlib and
 is guaranteed by nothing. GATK and Picard are built on htsjdk, so reproducing their output
 byte-for-byte requires porting **htsjdk specifically**.
 
-`rust-htslib` remains excellent for reading. This project does not use it: decision
-[0036](docs/decisions/0036-noodles-is-a-reader-to-disagree-with.md) considered it and left it
-unmeasured. The independent reader the tests check against is
-[noodles](https://github.com/zaeleus/noodles), a dev-dependency of `htsjdk-bam` and `htsjdk-vcf`
-that reads back what this port writes, never a source of bytes (decisions 0036, 0037 and 0041).
+`rust-htslib` is excellent for reading, so the tests use it for that. It is a dev-dependency of
+`htsjdk-bam`, `htsjdk-vcf` and `htsjdk-cram`, never a source of bytes. HTSlib 1.19.1 reads back
+every BAM, SAM, BAI, VCF, BGZF VCF, tabix and CRAM file the tests write, and its reading is
+compared field by field with the port's. Every disagreement has a written verdict, and the test
+fails on any without one (decision
+[0054](docs/decisions/0054-htslib-reads-what-the-port-writes.md)). The measured result:
+
+- Two disagreements are the port's own bug: a CIGAR longer than 65,535 operations.
+- Two come from htsjdk 5.0.0 and are already known upstream: a partially missing `AD`, and BCF
+  2.1 output, which HTSlib does not read.
+- The rest are inputs outside the specification, or places where HTSlib is stricter or looser
+  on purpose.
+
+[noodles](https://github.com/zaeleus/noodles) is a second independent reader for the same files
+(decisions 0036, 0037 and 0041).
 
 ## Reference version
 
