@@ -31,7 +31,13 @@ mod fields;
 use fields::{htslib_fields, ours_fields};
 
 /// Every disagreement found, with its verdict: `(where it starts, what it contains, verdict)`.
-const KNOWN: &[(&str, &str, &str)] = &[];
+const KNOWN: &[(&str, &str, &str)] = &[(
+    "cram 3.",
+    "flags: port \"133\", HTSlib \"165\"",
+    "Outside the specification: a read flagged 0x20 (mate reversed) whose mate is forward. In a \
+     pair the writer attaches, the port, as htsjdk does, sets the mate bits from the mate it \
+     decoded and so clears 0x20; HTSlib keeps the flags the record stores.",
+)];
 
 struct Memory(HashMap<String, Arc<Vec<u8>>>);
 
@@ -134,7 +140,7 @@ fn records(source: &mut Memory, count: usize) -> Vec<BamRecord> {
             4 => "30M100N30M",
             5 => "4H60M6H",
             6 => {
-                bases.truncate(58);
+                bases.truncate(59);
                 "1S28M2P30M"
             }
             _ => "10M1I10M1D39M",
@@ -247,7 +253,7 @@ fn records(source: &mut Memory, count: usize) -> Vec<BamRecord> {
         (second.mate_reference_index, second.mate_alignment_start) = (1, start);
         (first.inferred_insert_size, second.inferred_insert_size) = (170, -170);
         match i % 4 {
-            // Mate unmapped, placed at its mate.
+            // Mate unmapped, placed at its mate; its 0x20 contradicts the mate, on purpose.
             1 => {
                 second.flags = 0x1 | 0x4 | 0x80 | 0x20;
                 second.cigar = Default::default();
@@ -286,6 +292,29 @@ fn records(source: &mut Memory, count: usize) -> Vec<BamRecord> {
         out.push(r);
     }
     out
+}
+
+/// The tags of one record, in name order, a regenerated `NM` without its width. htsjdk's record
+/// keeps its tags sorted by the packed name (`SAMBinaryTagAndValue.insert`), the port with it,
+/// where HTSlib keeps the file's TL order; and each reader picks its own width for the `NM` it
+/// regenerates. Neither carries meaning.
+fn in_name_order(tags: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for word in tags.split(' ').filter(|w| !w.is_empty()) {
+        let b = word.as_bytes();
+        match b.len() > 5 && b[2] == b':' && b[4] == b':' || out.is_empty() {
+            true => out.push(word.to_string()),
+            // A space inside a `B` array's list.
+            false => *out.last_mut().unwrap() += &format!(" {word}"),
+        }
+    }
+    for tag in &mut out {
+        if let Some(value) = tag.strip_prefix("NM:").and_then(|t| t.get(2..)) {
+            *tag = format!("NM:i:{value}");
+        }
+    }
+    out.sort();
+    out.join(" ")
 }
 
 #[derive(Default)]
@@ -334,6 +363,10 @@ fn compare(
     }
     for (n, (o, t)) in ours.iter().zip(&theirs).enumerate() {
         for ((field, a), (_, b)) in ours_fields(o).into_iter().zip(htslib_fields(t)) {
+            let (a, b) = match field {
+                "tags" => (in_name_order(&a), in_name_order(&b)),
+                _ => (a, b),
+            };
             if a != b {
                 differ(format!(
                     "record {n} ({}) {field}: port {a:?}, HTSlib {b:?}",

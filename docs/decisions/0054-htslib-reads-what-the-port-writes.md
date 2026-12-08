@@ -47,7 +47,7 @@ cannot rot. This is the gate gatk-rs uses for its own second reader.
 |---|---|---|---|---|
 | BAM | 135 BAM, 68 SAM, 132 BAI | 176,072 BAM, 88,104 SAM | 10,406 BAI | 17 s |
 | VCF | 125 VCF, 69 BGZF VCF, 69 TBI, 49 BCF | 69,971 VCF, 23,300 BCF | 41,123 tabix | 7 s |
-| CRAM | CRAM_FILES | CRAM_RECORDS | none (see below) | CRAM_TIME |
+| CRAM | 2 (3.1 and 3.0) | 12,280 | none (see below) | 0.2 s |
 
 The BAI queries are every 16th placed record and the last of each reference, each over its own
 span. One full run queried every placed record, 163,842, and HTSlib returned each one. The
@@ -118,11 +118,48 @@ there (6; see item 4).
 
 ### CRAM
 
-CRAM_SECTION
+The port writes 6,140 records twice, as CRAM 3.1 (its default) and as CRAM 3.0, and HTSlib
+reads them against a FASTA and `.fai` on disk. The records cover every read feature the writer
+makes, every tag type and `B` subtype, `SA` and `XA` (which its tag trial compresses with
+bzip2), absent qualities, attached and detached pairs, and placed-unmapped and unplaced reads.
+HTSlib decodes all 12,280: every base, CIGAR, flag, mate field, quality, and the MD and NM both
+readers regenerate. Two differences are normalized as representation, with the reason in the
+code. htsjdk keeps a record's tags sorted by the packed tag name (`SAMBinaryTagAndValue.insert`),
+and the port does the same, while HTSlib keeps the file's TL order. Each reader also picks its
+own width for the `NM` it regenerates.
+
+10. **A mate-reversed flag that contradicts the mate: outside the specification.** 30
+    disagreements, 15 per version. The generator deliberately sets 0x20 on a placed-unmapped
+    read whose mate is forward. In a pair the writer attaches, the port, as htsjdk does, sets
+    the mate bits from the mate it decoded and so clears 0x20; HTSlib keeps the flags the record
+    stores.
+
+The BAI the port can write beside a CRAM is htsjdk's own; HTSlib indexes a CRAM with `.crai`, so
+it is not read.
+
+**A trap found on the way.** `hts-sys` defines `HAVE_LIBBZ2` only when `bzip2-sys` builds libbz2
+itself. When pkg-config finds a system libbz2 (macOS has one), HTSlib is built without bzip2 and
+says so only when it meets a bzip2 block. `htsjdk-cram` therefore also pins `bzip2-sys` with its
+`static` feature.
 
 ## Build and CI cost
 
-BUILD_SECTION
+- **Dependencies.** `rust-htslib` 1.0.2 is pinned exactly, without default features (`bzip2` in
+  `htsjdk-cram`). The pin matters for zlib. `hts-sys` asks `libz-sys` for `zlib-ng`, and only
+  `rust-htslib`'s own default-feature edge to `libz-sys` (`stock-zlib`) keeps the workspace on
+  stock zlib, which this port reproduces byte for byte. Verified: the build stays on zlib 1.3.2.
+  Dev-dependencies cannot be optional, so a cargo feature gate would not remove the cost.
+- **Toolchain.** `hts-sys` runs bindgen, so the build needs libclang and a C compiler.
+  `ubuntu-latest` and macOS have both. A Debian `rust:1.98-bullseye` container needs
+  `apt-get install --no-install-recommends libclang-dev`.
+- **Platforms.** Built and passing on macOS arm64 and on Linux arm64 (`rust:1.98-bullseye`,
+  libclang 11, same verdicts, same counts). Linux x86-64 is the CI `test` job on this PR.
+- **Build time.** The crates it adds (`hts-sys`, `bindgen`, `clang-sys`, `bzip2-sys`,
+  `libz-sys`, `rust-htslib`) take 10.3 s of compile time between them on an M-series Mac, about
+  16 s of wall-clock time added to a cold build of the three crates' tests.
+- **Test time.** 17 s (BAM), 7 s (VCF) and 0.2 s (CRAM) in release on an M-series Mac; 20 s, 8 s
+  and 0.2 s on Linux arm64 under emulation-free Docker. No gate was needed: the CI test job runs
+  them as part of `cargo test --release`.
 
 ## The rule
 

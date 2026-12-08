@@ -48,3 +48,7 @@ sha2 = "0.11"
 # decision 0054. Exact pin, for the zlib reason in htsjdk-bam's manifest. `bzip2` because the
 # writer's tag trial compresses SA and XA with it; nothing else this crate writes needs a feature.
 rust-htslib = { version = "=1.0.2", default-features = false, features = ["bzip2"] }
+# Only for its `static` feature. hts-sys defines HAVE_LIBBZ2 only when bzip2-sys builds libbz2
+# itself; when pkg-config finds a system libbz2 instead, HTSlib is built without bzip2 and says so
+# only when it meets a bzip2 block.
+bzip2-sys = { version = "=0.1.13", features = ["static"] }

@@ -502,6 +502,7 @@ name = "htsjdk-cram"
 version = "0.4.0"
 dependencies = [
  "bzip2",
+ "bzip2-sys",
  "flate2",
  "gkl-deflate",
  "htsjdk-bam",
