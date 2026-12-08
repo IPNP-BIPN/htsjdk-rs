@@ -22,8 +22,11 @@ and block-fill policy to the implementation, so byte equality between HTSlib and
 is guaranteed by nothing. GATK and Picard are built on htsjdk, so reproducing their output
 byte-for-byte requires porting **htsjdk specifically**.
 
-`rust-htslib` remains excellent for reading, and this project uses it as an independent
-cross-check oracle.
+`rust-htslib` remains excellent for reading. This project does not use it: decision
+[0036](docs/decisions/0036-noodles-is-a-reader-to-disagree-with.md) considered it and left it
+unmeasured. The independent reader the tests check against is
+[noodles](https://github.com/zaeleus/noodles), a dev-dependency of `htsjdk-bam` and `htsjdk-vcf`
+that reads back what this port writes, never a source of bytes (decisions 0036, 0037 and 0041).
 
 ## Reference version
 
