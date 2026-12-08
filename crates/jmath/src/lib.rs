@@ -100,52 +100,24 @@ pub mod math {
         crate::strict_expm1::expm1(x)
     }
 
-    /// `Math.round(double)`, which is **not** `floor(x + 0.5)` however much its own javadoc says
-    /// so.
+    /// `Math.round(double)`: the closest `long`, ties toward positive infinity (decision 0053).
     ///
-    /// The javadoc has said `floor(x + 0.5)` since Java 1.0 and the implementation stopped doing
-    /// that in Java 7. The two disagree on exactly one class of input, and the conformance golden
-    /// in `htsjdk-vcf` carries the witness:
-    ///
-    /// ```text
-    /// round  <0.49999999999999994>  0
-    /// ```
-    ///
-    /// `0.49999999999999994` is the double immediately below a half. Adding `0.5` to it rounds
-    /// **up** to exactly `1.0`, so the arithmetic version rounds twice and answers 1 where the
-    /// correct half-up answer is 0. JDK-8010430 replaced the arithmetic with bit manipulation that
-    /// cannot round twice, and this is that code: take the significand, shift it into place by the
-    /// unbiased exponent, add one and shift once more, so the half-up decision is made on the exact
-    /// bits and never on a sum that has already been rounded.
-    ///
-    /// The half-up rule itself is unchanged and is what makes the two look alike on ordinary
-    /// input: -1.5 rounds to -1, not to -2.
-    ///
-    /// It lives here rather than beside its callers because it is a `java.lang.Math` function and
-    /// a second copy of it would be a second definition of what rounding means.
+    /// NaN gives 0, and anything at or beyond either end of the `long` range, infinities included,
+    /// gives that end. The choice is made on the exact value, so `0.49999999999999994`, the double
+    /// just below one half, gives 0, where `floor(x + 0.5)` would give 1.
     pub fn round(value: f64) -> i64 {
-        /// `DoubleConsts.SIGNIFICAND_WIDTH`.
-        const SIGNIFICAND_WIDTH: i64 = 53;
-        /// `DoubleConsts.EXP_BIAS`.
-        const EXP_BIAS: i64 = 1023;
-        const EXP_BIT_MASK: i64 = 0x7FF0_0000_0000_0000u64 as i64;
-        const SIGNIF_BIT_MASK: i64 = 0x000F_FFFF_FFFF_FFFF;
-
-        let long_bits = value.to_bits() as i64;
-        let biased_exp = (long_bits & EXP_BIT_MASK) >> (SIGNIFICAND_WIDTH - 1);
-        let shift = (SIGNIFICAND_WIDTH - 2 + EXP_BIAS) - biased_exp;
-        if (shift & -64) == 0 {
-            // shift is in [0, 64): the value is representable and the significand can be shifted.
-            let mut r = (long_bits & SIGNIF_BIT_MASK) | (SIGNIF_BIT_MASK + 1);
-            if long_bits < 0 {
-                r = -r;
-            }
-            ((r >> shift) + 1) >> 1
+        // From 2^52 up every double is already an integer. `as i64` saturates and maps NaN to 0,
+        // which is the contract at both ends.
+        if value.is_nan() || value.abs() >= 4_503_599_627_370_496.0 {
+            return value as i64;
+        }
+        let floor = value.floor();
+        // Below 2^52 `floor + 0.5` needs at most 52 integer bits and one fraction bit, so the sum
+        // is exact and the comparison is on the true value.
+        if value >= floor + 0.5 {
+            floor as i64 + 1
         } else {
-            // Too large, too small, NaN or infinite: `(long) someDouble`, which saturates at both
-            // ends and answers zero for NaN. Rust's `as` has had exactly those semantics since
-            // 1.45.
-            value as i64
+            floor as i64
         }
     }
 }
