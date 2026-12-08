@@ -539,9 +539,9 @@ impl Trees {
                         continue;
                     }
                     if self.tree(which)[m].len as usize != bits {
-                        self.opt_len += ((bits - self.tree(which)[m].len as usize)
-                            * self.tree(which)[m].freq as usize)
-                            as i64;
+                        // Signed: a code can get shorter here, which zlib's unsigned arithmetic wraps.
+                        self.opt_len += (bits as i64 - self.tree(which)[m].len as i64)
+                            * self.tree(which)[m].freq as i64;
                         self.tree_mut(which)[m].len = bits as u16;
                     }
                     n -= 1;
