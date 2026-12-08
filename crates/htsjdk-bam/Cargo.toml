@@ -28,4 +28,9 @@ htsjdk-bgzf = { path = "../htsjdk-bgzf" }
 # is an opinion to check against, never a source of bytes. See decision 0036.
 noodles-bam = "0.99"
 noodles-sam = "0.94"
+# A third reader, HTSlib 1.19.1 (vendored by hts-sys 2.2.1), for the same files: decision 0054.
+# Exact pin: hts-sys asks libz-sys for `zlib-ng`, and only rust-htslib's own default-feature
+# libz-sys edge (`stock-zlib`) keeps the workspace on stock zlib. No default features: bzip2,
+# lzma and curl are for remote files and CRAM blocks this crate does not write.
+rust-htslib = { version = "=1.0.2", default-features = false }
 
