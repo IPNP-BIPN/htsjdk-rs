@@ -59,6 +59,8 @@ pub enum ParseError {
     /// A mandatory-field combination htsjdk rejects.
     Inconsistent(String),
     InvalidReadBase(char),
+    /// `"Invalid fastq character: c"`: a QUAL character outside `!`..=`~`.
+    InvalidFastqCharacter(char),
     BadCigar(String),
     BadTag(String),
 }
@@ -105,9 +107,14 @@ pub fn is_valid_read_base(base: u8) -> bool {
     )
 }
 
-/// `SAMUtils.fastqToPhred`: subtract 33 from each character.
-pub fn fastq_to_phred(s: &str) -> Vec<u8> {
-    s.bytes().map(|b| b.wrapping_sub(33)).collect()
+/// `SAMUtils.fastqToPhred`: subtract 33 from each character, refusing any outside `33..=126`.
+pub fn fastq_to_phred(s: &str) -> Result<Vec<u8>, ParseError> {
+    s.chars()
+        .map(|c| match c {
+            '!'..='~' => Ok(c as u8 - 33),
+            _ => Err(ParseError::InvalidFastqCharacter(c)),
+        })
+        .collect()
 }
 
 /// `TextCigarCodec.decode`.
@@ -474,7 +481,7 @@ where
     let base_qualities = if qual == "*" {
         Vec::new()
     } else {
-        fastq_to_phred(qual)
+        fastq_to_phred(qual)?
     };
 
     let mut tags = Tags::with_capacity(fields.len() - NUM_REQUIRED_FIELDS);
@@ -764,10 +771,40 @@ mod tests {
         }
     }
 
+    /// hts-specs `test/sam/failed/qual.fail1.sam` (a space) and `qual.fail2.sam` (DEL, 0x7F).
+    /// `SAMUtils.fastqToPhred` throws on both at every stringency; wrapping them stored 255 and 94.
+    #[test]
+    fn an_out_of_range_qual_character_is_refused() {
+        for (bad, qual) in [
+            (' ', "IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII IIIIIIIIIIIIIIIII"),
+            (
+                '\u{7f}',
+                "IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII\u{7f}IIIIIIIIIIIIIIIII",
+            ),
+        ] {
+            let line = format!(
+                "char1\t0\tchr1\t51\t40\t50M\t*\t0\t0\t{}\t{qual}",
+                "CTAAGCCTAA".repeat(5)
+            );
+            for s in [
+                ValidationStringency::Strict,
+                ValidationStringency::Lenient,
+                ValidationStringency::Silent,
+            ] {
+                assert_eq!(
+                    parse_line_with(&line, resolver, s),
+                    Err(ParseError::InvalidFastqCharacter(bad)),
+                    "{s:?}"
+                );
+            }
+        }
+        assert_eq!(fastq_to_phred("!~"), Ok(vec![0, 93]));
+    }
+
     #[test]
     fn phred_conversion_is_the_inverse_of_the_writer() {
         use crate::text::phred_to_fastq;
         let quals: Vec<u8> = (0..60).collect();
-        assert_eq!(fastq_to_phred(&phred_to_fastq(&quals)), quals);
+        assert_eq!(fastq_to_phred(&phred_to_fastq(&quals)), Ok(quals));
     }
 }
