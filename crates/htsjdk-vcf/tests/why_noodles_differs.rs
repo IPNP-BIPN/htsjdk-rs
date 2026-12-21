@@ -109,7 +109,7 @@ fn print_both_writers() {
         .set_variant_start(noodles_core::Position::try_from(100).unwrap())
         .set_ids([String::from("rs42")].into_iter().collect())
         .set_reference_bases("A")
-        .set_alternate_bases(AlternateBases::from(vec![String::from("T")]))
+        .set_alternate_bases(AlternateBases::from(vec![Some(String::from("T"))]))
         .set_quality_score(50.0)
         .set_filters(Filters::pass())
         .set_info(

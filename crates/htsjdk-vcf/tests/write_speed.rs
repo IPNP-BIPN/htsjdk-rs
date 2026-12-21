@@ -101,7 +101,7 @@ fn how_fast_is_this_crate_against_noodles() {
                 .set_reference_sequence_name("chr1")
                 .set_variant_start(noodles_core::Position::try_from(i * 10 + 1).unwrap())
                 .set_reference_bases("A")
-                .set_alternate_bases(AlternateBases::from(vec![String::from("T")]))
+                .set_alternate_bases(AlternateBases::from(vec![Some(String::from("T"))]))
                 .set_quality_score(50.0)
                 .set_filters(Filters::pass())
                 .set_info(
