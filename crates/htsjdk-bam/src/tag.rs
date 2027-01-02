@@ -1161,20 +1161,25 @@ fn locate_all<const N: usize>(
     found
 }
 
+/// The most tags [`canonicalized`] puts in order.
+const MOST_SORTED: usize = 32;
+
 /// The block that the list of a `raw` one, which [`walk_checked`] went over, writes, and how many
-/// tags it holds: each integer rewritten in the type `getIntegerType` picks, everything else as it
-/// was. `None` where that takes the list to answer: tags out of order or repeated, an `H`, an `F`
-/// array.
+/// tags it holds: in the list's order, each integer rewritten in the type `getIntegerType` picks,
+/// everything else as it was. `None` where that takes the list to answer: a tag repeated, an `H`,
+/// an `F` array, or more than [`MOST_SORTED`] tags out of order.
 fn canonicalized(raw: &[u8]) -> Option<(Vec<u8>, usize)> {
     let mut out = Vec::with_capacity(raw.len());
     let (mut at, mut count, mut previous) = (0, 0, None);
+    let mut in_order = true;
+    // Each tag, and where it starts and ends in `out`.
+    let mut pieces = [(Tag(0), 0, 0); MOST_SORTED];
     while at < raw.len() {
         let head: [u8; 3] = raw.get(at..at + 3)?.try_into().expect("three");
         let tag = Tag(i16::from_le_bytes([head[0], head[1]]));
-        if previous.is_some_and(|p| p >= tag) {
-            return None;
-        }
+        in_order &= previous.is_none_or(|p| p < tag);
         previous = Some(tag);
+        let start = out.len();
         at += 3;
         let word = |width: usize| -> Option<u32> {
             let mut word = [0u8; 4];
@@ -1202,7 +1207,22 @@ fn canonicalized(raw: &[u8]) -> Option<(Vec<u8>, usize)> {
                 at += width;
             }
         }
+        if let Some(piece) = pieces.get_mut(count) {
+            *piece = (tag, start, out.len());
+        }
         count += 1;
+    }
+    if !in_order {
+        let pieces = pieces.get_mut(..count)?;
+        pieces.sort_unstable_by_key(|(tag, ..)| *tag);
+        if pieces.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return None;
+        }
+        let mut sorted = Vec::with_capacity(out.len());
+        for &(_, start, end) in &*pieces {
+            sorted.extend_from_slice(&out[start..end]);
+        }
+        out = sorted;
     }
     debug_assert_eq!(canonical_tag_count(&out), Some(count));
     Some((out, count))
@@ -2273,6 +2293,41 @@ mod tests {
             assert!(!fast.holds_raw() && fast.with_block(|_| ()).is_some());
             let mut slow = Tags::read(&wide).unwrap();
             slow.insert(tag, value);
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            fast.write(&mut a).unwrap();
+            slow.write(&mut b).unwrap();
+            assert_eq!(a, b);
+            assert_eq!(fast, slow);
+        }
+        // And in the order bwa and MarkDuplicates leave them, which is not the packed short's.
+        let mut aligned = Vec::new();
+        for (name, ty, value) in [
+            (b"MC", b'Z', &b"150M\0"[..]),
+            (b"PG", b'Z', &b"MarkDuplicates\0"[..]),
+            (b"AS", b'C', &[150][..]),
+            (b"MQ", b'i', &60i32.to_le_bytes()[..]),
+            (b"MD", b'Z', &b"6G5\0"[..]),
+            (b"NM", b'C', &[1][..]),
+            (b"RG", b'Z', &b"g1\0"[..]),
+        ] {
+            aligned.extend_from_slice(name);
+            aligned.push(ty);
+            aligned.extend_from_slice(value);
+        }
+        // A name said twice takes the list: the last one is kept.
+        let twice = [&aligned[..], b"ASC\x07"].concat();
+        for (block, stays_unparsed) in [(&aligned, true), (&twice, false)] {
+            let mut fast = Tags::read_lazily(block, b"prefix").unwrap();
+            let mut slow = Tags::read(block).unwrap();
+            for (tag, value) in [
+                (t("MD"), TagValue::Str("12".into())),
+                (t("NM"), TagValue::Int(0)),
+                (t("UQ"), TagValue::Int(300)),
+            ] {
+                fast.insert(tag, value.clone());
+                slow.insert(tag, value);
+            }
+            assert_eq!(fast.with_block(|_| ()).is_some(), stays_unparsed);
             let (mut a, mut b) = (Vec::new(), Vec::new());
             fast.write(&mut a).unwrap();
             slow.write(&mut b).unwrap();
